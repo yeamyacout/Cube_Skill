@@ -69,12 +69,13 @@ protected:
 	/**
 	 * 被激活后的寿命（秒）
 	 *
-	 * 触发时整条轨迹重置为这个值，让紫色特效完整存活一段时间。
-	 * 必须 ≥ ACS_TrailMark 的 TriggeredExtraLifetime，
-	 * 否则组会先到期把点销毁，紫色中途消失。
+	 * 触发时整条轨迹（含组自身与所有点）统一重置为这个值。
+	 * 这就是"紫色强化状态持续多久"的唯一来源 ——
+	 * ACS_TrailMark::TriggeredExtraLifetime 不会生效，
+	 * 因为触发时长一律由组广播时传入。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "0.1", Units = "s"))
-	float TriggeredLifetime = 3.f;
+	float TriggeredLifetime = 5.f;
 
 	// ---------- 调试 ----------
 
@@ -109,7 +110,64 @@ public:
 	/** 是否绘制判定范围 */
 	void SetShowDebugDraw(bool bInShow) { bShowDebugDraw = bInShow; }
 
+	/**
+	 * 设置轨迹的减速参数
+	 *
+	 * 轨迹范围内的减速统一由本类施加，
+	 * 具体的"改速度+计时恢复"逻辑交给 ACS_EnemyCharacter::ApplySlowEffect，
+	 * 保证多个来源不会互相覆盖。
+	 */
+	void SetTrailSlowParams(float InRatio, float InDuration, float InRadius);
+
+	/** 对轨迹范围内的敌人施加减速 */
+	void ApplySlowToEnemiesInTrail();
+
 	/** 让整条轨迹对范围内的敌人生效（子类/蓝图可覆盖具体效果） */
 	UFUNCTION(BlueprintCallable, Category = "CS|TrailGroup")
 	virtual void ApplyTrailEffectToEnemies(FGameplayTag CubeTag);
+
+	/**
+	 * 轨迹被激活后，持续僵直经过路径的敌人
+	 *
+	 * 与 ApplyTrailEffectToEnemies 的区别：
+	 *   那个只在激活瞬间结算一次伤害；
+	 *   这个在激活后持续运行，任何走进路径的敌人都会被定住。
+	 */
+	void ApplyStunToEnemiesInTrail();
+
+	// ---------- 轨迹僵直 ----------
+
+	/** 激活后敌人经过轨迹时的僵直时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup|Stun", meta = (ClampMin = "0.0", Units = "s"))
+	float TrailStunDuration = 3.f;
+
+	/** 激活后僵直检测的间隔（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup|Stun", meta = (ClampMin = "0.05", Units = "s"))
+	float TrailStunCheckInterval = 0.25f;
+
+	/** 已被本条轨迹僵直过的敌人，避免重复触发变成永久定身 */
+	TSet<TWeakObjectPtr<class ACS_EnemyCharacter>> StunnedEnemies;
+
+	/** 僵直检测累计计时 */
+	float ElapsedSinceStunCheck = 0.f;
+
+	/** 是否已被激活（激活后才会持续僵直敌人） */
+	bool bActivated = false;
+
+	// ---------- 轨迹减速 ----------
+
+	/** 减速比例（0~1，0.5 = 速度减半） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup|Slow", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float TrailSlowRatio = 0.5f;
+
+	/** 每次施加的减速时长（秒）；敌人离开雾后仍保持这么久 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup|Slow", meta = (ClampMin = "0.1", Units = "s"))
+	float TrailSlowDuration = 3.f;
+
+	/** 减速检测间隔（秒），与僵直检测分开计时 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup|Slow", meta = (ClampMin = "0.05", Units = "s"))
+	float TrailSlowCheckInterval = 0.5f;
+
+	/** 减速检测累计计时 */
+	float ElapsedSinceSlowCheck = 0.f;
 };

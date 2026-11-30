@@ -64,39 +64,19 @@ protected:
 
 	// ========== 1. 飞行轨迹 ==========
 
-	/** 在方块当前位置留下一个轨迹标记（同时登记为减速源） */
+	/** 在方块当前位置留下一个轨迹标记 */
 	void SpawnTrailMark();
 
 	/**
-	 * 在该位置生成一个真正的路径点 Actor
+	 * 在该位置生成一个路径点 Actor
 	 *
-	 * 与纯数据的 FTrailSlowPoint 并行存在：
-	 *   FTrailSlowPoint 负责减速判定（便宜）
-	 *   ACS_TrailMark   负责被方块检测与触发（有碰撞体和接口）
+	 * 该点会登记到 ACS_TrailGroup，
+	 * 后续的减速、被雷电激活、激活后僵直全部由轨迹组统一处理。
 	 */
 	void SpawnTrailMarkActor(const FVector& Location, UNiagaraSystem* FX);
 
 	/** 取得（必要时创建）本颗方块所属的轨迹组 */
 	class ACS_TrailGroup* EnsureTrailGroup();
-
-	/**
-	 * 检测【所有存活轨迹标记】周围的敌人并减速
-	 *
-	 * 与旧实现的区别：旧版检测的是方块当前位置，导致"留下绿雾但雾不减速"；
-	 * 现在检测的是每个标记自己的世界坐标，绿雾才是真正的减速区域。
-	 */
-	void ApplyTrailSlow();
-
-	/** 清理已到期的轨迹标记（按时间到期的点从数组里摘掉） */
-	void RemoveExpiredTrailMarks();
-
-	/**
-	 * 把剩余未到期的绿雾交给独立的减速场接管
-	 *
-	 * 方块销毁后 Tick 会停，自身无法再检测范围；
-	 * 交给 ACS_TrailSlowField 后，地面上的雾能继续减速直到各自寿命结束。
-	 */
-	void HandOffTrailToSlowField();
 
 	// ========== 2. 敌人在身上的标记 ==========
 
@@ -106,8 +86,12 @@ protected:
 	/** 对敌人施加减速，到时自动恢复原速 */
 	void ApplySlow(ACS_EnemyCharacter* Enemy, float Duration);
 
-	/** 在敌人身上挂一个限时标记特效 */
-	void AttachMarkEffect(ACS_EnemyCharacter* Enemy, UNiagaraSystem* Effect, float Duration);
+	/**
+	 * 在敌人身上挂一个限时标记特效
+	 *
+	 * @return 生成的组件，调用方可据此做后续控制（如绑定到敌人身上同步销毁）
+	 */
+	class UNiagaraComponent* AttachMarkEffect(ACS_EnemyCharacter* Enemy, UNiagaraSystem* Effect, float Duration);
 
 	// ========== 轨迹参数 ==========
 
@@ -127,23 +111,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
 	float TrailFXScale = 1.f;
 
-	/** 轨迹减速的生效半径（cm） */
+	/** 轨迹减速的生效半径（cm），会传给轨迹组作为判定半径 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "1.0", Units = "cm"))
 	float TrailSlowRadius = 150.f;
 
-	/** 轨迹减速的检测间隔（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.05", Units = "s"))
-	float TrailSlowCheckInterval = 0.5f;
-
 	/**
-	 * 轨迹减速球的调试显示持续时间（秒）
+	 * 轨迹判定球的调试显示持续时间（秒）
 	 *
-	 * 为什么不能直接用 TrailSlowCheckInterval：
-	 * 轨迹检测是 0.5 秒一次的低频检测，若球的存活时间也只有 0.5 秒，
-	 * 就会在"刚好消失→下一帧重画"之间反复，画面上是闪烁的断续球。
-	 * 这里给一个明显大于检测间隔的值，让球在两次检测之间持续可见。
-	 *
-	 * 3 秒 = 覆盖约 6 次检测周期，飞行中始终稳定可见。
+	 * 轨迹组的检测是低频的，若球存活时间太短会闪烁断续，
+	 * 给一个明显大于检测间隔的值让球持续可见。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail|Debug", meta = (ClampMin = "0.05", Units = "s"))
 	float TrailDebugDrawDuration = 3.f;
@@ -215,35 +191,11 @@ private:
 	 */
 	TWeakObjectPtr<class ACS_TrailGroup> ActiveTrailGroup;
 
-	// ========== 轨迹减速点 ==========
-
-	/**
-	 * 一个轨迹减速源（对应地面上的一团绿雾）
-	 *
-	 * 存位置 + 剩余寿命，而不是直接持有特效组件：
-	 * 减速判定只需要坐标，特效组件的销毁由定时器自己负责，
-	 * 两者解耦后，即使特效被提前回收，减速区域也不会跟着失效。
-	 */
-	struct FTrailSlowPoint
-	{
-		/** 绿雾所在的世界坐标（减速判定球心） */
-		FVector Location = FVector::ZeroVector;
-
-		/** 剩余存活时间（秒），减到 0 后从数组移除 */
-		float RemainingLife = 0.f;
-	};
-
-	/** 当前所有存活的轨迹减速点（按生成顺序追加，旧点先到期） */
-	TArray<FTrailSlowPoint> TrailSlowPoints;
-
 	/** 上次生成轨迹标记的位置，用于控制间距 */
 	FVector LastTrailLocation = FVector::ZeroVector;
 
 	/** 是否已经生成过第一个轨迹标记 */
 	bool bTrailStarted = false;
-
-	/** 轨迹减速检测的累计时间 */
-	float TrailSlowElapsed = 0.f;
 
 	/** 方块是否仍在飞行（回收后不再生成轨迹） */
 	bool bTrailActive = true;

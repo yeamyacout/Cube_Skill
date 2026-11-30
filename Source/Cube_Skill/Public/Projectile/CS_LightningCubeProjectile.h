@@ -65,6 +65,18 @@ protected:
 	/** 把命中特效挂到敌人身上，并按配置设置大小、朝向、持续时间 */
 	void SpawnEnemyHitEffects(ACS_EnemyCharacter* Enemy);
 
+	/**
+	 * 若敌人带有自然标记，则触发僵直并清除标记
+	 *
+	 * 设计意图：雷 + 自然 = 定身。
+	 * 每次标记只能触发一次僵直（命中瞬间清除），避免持续定身。
+	 */
+	void ApplyStunIfNatureMarked(ACS_EnemyCharacter* Enemy);
+
+	/** 命中带自然标记的敌人时的僵直时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|Stun", meta = (ClampMin = "0.0", Units = "s"))
+	float StunDuration = 3.f;
+
 	// ---------- 伤害 ----------
 
 	/**

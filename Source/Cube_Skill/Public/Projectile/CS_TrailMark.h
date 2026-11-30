@@ -98,14 +98,10 @@ protected:
 	/** 取得触发后特效：优先用蓝图配置，否则加载默认紫色特效 */
 	UNiagaraSystem* LoadPurpleFX() const;
 
-	/**
-	 * 被触发后再额外存活的时间（秒）
-	 *
-	 * 紫色特效是一次性爆发型，播完就透明；
-	 * 若点立即销毁，玩家会完全看不到变色，所以触发时延长寿命。
-	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Trail", meta = (ClampMin = "0.0", Units = "s"))
-	float TriggeredExtraLifetime = 5.f;
+	// 注意：本点"被触发后存活多久"不在本类配置。
+	// 触发时长由 ACS_TrailGroup::TriggeredLifetime 统一决定并传入
+	// ExecuteTrailEffect，保证同一条轨迹上所有点同时消失。
+	// 要调紫色持续时间请改轨迹组的 TriggeredLifetime。
 
 	/** 触发后特效的重播间隔（秒），让爆发型特效看起来是持续的 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Trail", meta = (ClampMin = "0.05", Units = "s"))

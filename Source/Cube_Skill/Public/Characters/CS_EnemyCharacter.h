@@ -47,6 +47,76 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Combat")
 	bool IsBeingKnockedBack() const { return bIsKnockedBack; }
 
+	/**
+	 * 施加"自然标记"（自然方块命中时调用）
+	 *
+	 * 标记只是状态记录，本身不产生效果；
+	 * 它的作用是让雷电方块知道"这个敌人已经被自然属性命中过"，
+	 * 从而在雷击时触发额外的僵直反应。
+	 *
+	 * @param Duration 标记持续多久（秒）
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat|Mark")
+	void ApplyNatureMark(float Duration);
+
+	/** 是否有自然标记（未过期的才算） */
+	UFUNCTION(BlueprintPure, Category = "CS|Combat|Mark")
+	bool HasNatureMark() const;
+
+	/**
+	 * 清除自然标记
+	 *
+	 * 同时销毁挂在身上的标记特效 —— 状态与视觉必须同步，
+	 * 否则会出现"标记已清除但红橙特效还在飘"的错位。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat|Mark")
+	void ClearNatureMark();
+
+	/**
+	 * 绑定自然标记的视觉特效组件
+	 *
+	 * 由自然方块在生成特效后调用；敌人清除标记时会一并销毁它。
+	 * 只做弱引用，特效组件仍由生成方持有并按时销毁。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat|Mark")
+	void BindNatureMarkFX(class UNiagaraComponent* InFX);
+
+	/**
+	 * 进入僵直：锁定 AI 与移动，原地不动
+	 *
+	 * 复用击飞的锁定机制（关闭输入、暂停 AI），
+	 * 但不施加任何推力，所以表现为"定住"而不是"被打飞"。
+	 *
+	 * @param Duration 僵直持续时间（秒）
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
+	void ApplyStun(float Duration);
+
+	/**
+	 * 施加减速（统一入口）
+	 *
+	 * 所有来源（方块命中、轨迹雾、其它元素）都走这里，
+	 * 由本类统一管理原始速度与恢复计时。
+	 *
+	 * 为什么必须集中管理：
+	 *   旧实现里每个来源各自读 MaxWalkSpeed 再乘倍率，
+	 *   同一敌人被连续施加减速时会读到"已减速的值"继续乘，
+	 *   速度 100→50→25→12.5 一路掉到近乎静止，且永远恢复不回去。
+	 *
+	 * @param Ratio    减速比例（0~1，0.5 = 速度减半）
+	 * @param Duration 持续时间（秒），期间再次施加只会刷新计时，不会重复乘算
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat|Slow")
+	void ApplySlowEffect(float Ratio, float Duration);
+
+	/** 当前是否处于减速状态 */
+	UFUNCTION(BlueprintPure, Category = "CS|Combat|Slow")
+	bool IsSlowed() const { return bIsSlowed; }
+
+	/** 立即解除减速，恢复原速 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat|Slow")
+	void ClearSlowEffect();
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Landed(const FHitResult& Hit) override;
@@ -65,6 +135,35 @@ private:
 
 	/** 是否处于被击飞状态 */
 	bool bIsKnockedBack = false;
+
+	// ---------- 自然标记 ----------
+
+	/**
+	 * 自然标记剩余时间（秒）
+	 *
+	 * > 0 表示身上带着自然属性标记；
+	 * 每帧递减，到 0 自动失效（不需要额外定时器）。
+	 */
+	float NatureMarkRemaining = 0.f;
+
+	/**
+	 * 自然标记的视觉特效（弱引用）
+	 *
+	 * 清除标记时一并销毁，保证"状态没了特效也没了"。
+	 * 用弱引用是因为特效组件的生命周期由生成它的方块管理。
+	 */
+	TWeakObjectPtr<class UNiagaraComponent> NatureMarkFXComp;
+
+	// ---------- 减速状态 ----------
+
+	/** 是否正处于减速状态 */
+	bool bIsSlowed = false;
+
+	/** 减速前记录的原始步行速度，恢复时写回 */
+	float SlowOriginalSpeed = 0.f;
+
+	/** 减速剩余时间（秒），每帧递减 */
+	float SlowRemaining = 0.f;
 
 	/**
 	 * 是否需要"落地"才解除锁定

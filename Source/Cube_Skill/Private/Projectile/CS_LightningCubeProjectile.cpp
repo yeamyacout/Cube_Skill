@@ -156,6 +156,24 @@ void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 	// 基类已完成范围扫描，这里只需处理「被扫到的这一个敌人」
 	Enemy->TakeDamage(LightningDamage, FDamageEvent(), nullptr, this);
 	SpawnEnemyHitEffects(Enemy);
+
+	// 雷击 + 自然标记 = 僵直（雷电"定住"带自然属性的敌人）
+	ApplyStunIfNatureMarked(Enemy);
+}
+
+
+void ACS_LightningCubeProjectile::ApplyStunIfNatureMarked(ACS_EnemyCharacter* Enemy)
+{
+	if (!Enemy || !Enemy->HasNatureMark())
+	{
+		return;
+	}
+
+	// 命中瞬间就清除标记：保证一次标记只触发一次僵直，
+	// 不会因为雷电在同一位置反复扫描而持续定身。
+	Enemy->ClearNatureMark();
+
+	Enemy->ApplyStun(StunDuration);
 }
 
 
