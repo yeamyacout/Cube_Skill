@@ -13,6 +13,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimInstance.h"
 #include "Projectile/CS_CubeProjectile.h"
+#include "Projectile/CS_NatureCubeProjectile.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Engine/World.h"
 #include "Components/CS_CubeRotationComponent.h"
@@ -411,6 +412,18 @@ void ACS_PlayerController::SpawnProjectile()
 	if (IsValid(NewProjectile))
 	{
 		ActiveProjectile = NewProjectile;
+
+		// ---------- 把手上方块的翻转写进方块自身朝向 ----------
+		// 自然方块的攻击判定挂在"左右两个面"上，两面方向取自方块【自身坐标系】。
+		// 所以这里把玩家的翻转姿态直接作用到方块自己的旋转上：
+		// 方块朝世界任何方向飞，两个球都会牢牢贴住它自己的左右两个面。
+		if (ACS_NatureCubeProjectile* NatureCube = Cast<ACS_NatureCubeProjectile>(NewProjectile))
+		{
+			if (const UCS_CubeRotationComponent* CubeRotation = GetCubeRotation())
+			{
+				NatureCube->ApplyHandCubeRotation(CubeRotation->GetDisplayQuat());
+			}
+		}
 
 		// ---------- 贴脸敌人：直接命中 ----------
 		// 发射前的探测如果发现前方很近处有敌人，

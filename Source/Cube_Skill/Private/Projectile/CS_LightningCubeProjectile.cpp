@@ -6,6 +6,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
@@ -94,6 +95,15 @@ ACS_LightningCubeProjectile::ACS_LightningCubeProjectile()
 	{
 		EnemyHitFX = HitFinder.Object;
 	}
+}
+
+
+FGameplayTag ACS_LightningCubeProjectile::GetCubeTag() const
+{
+	// 与 Config/DefaultGameplayTags.ini 中声明的标签对应。
+	// Tag 必须在 ini 里显式声明，否则 RequestGameplayTag 会返回空标签，
+	// 轨迹点就无法区分是哪种能力触发的（日志里会显示 Tag=None）。
+	return FGameplayTag::RequestGameplayTag(TEXT("CSTags.Cube.Lightning"), /*ErrorIfNotFound=*/false);
 }
 
 
@@ -292,25 +302,47 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 
 	if (PathFX && ActualDistance > MinValidDistance)
 	{
-		UNiagaraComponent* PathComp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
-			World,
-			PathFX,
-			FromLocation,
-			DashDirection.Rotation(),
-			FVector(1.f),
-			/*bAutoDestroy=*/false,
-			/*bAutoActivate=*/true);
+		// 沿路径按间距连续生成，而不是只在起点放一个。
+		// 原因：NS_Lightning_01b 没有 PathLength/EndPoint 这类 User 参数，
+		// 单个组件不会自动拉长，只会原地播放（表现为"只有起点有闪电"）。
+		// 这里从起点前方一点点开始，一路铺到终点之后，拼出一条完整的路径。
+		const FRotator PathRotation = DashDirection.Rotation();
 
-		if (PathComp)
+		// 两端各外扩一点，避免首尾发虚
+		const float StartOffset = -TeleportPathFXEndPadding;
+		const float TotalLength = ActualDistance + TeleportPathFXEndPadding * 2.f;
+
+		const float Spacing = FMath::Max(TeleportPathFXSpacing, 10.f);
+		const int32 SegmentCount = FMath::Max(1, FMath::CeilToInt(TotalLength / Spacing));
+
+		for (int32 Index = 0; Index <= SegmentCount; ++Index)
 		{
-			// 资产里有对应 User 参数才会生效，否则安全忽略
-			PathComp->SetNiagaraVariableFloat(TEXT("User.PathLength"), ActualDistance);
-			PathComp->SetNiagaraVariableVec3(TEXT("User.EndPoint"), FinalLocation);
+			// 均分，保证最后一个点正好落在终点外扩处
+			const float AlongDist = StartOffset + TotalLength * (static_cast<float>(Index) / SegmentCount);
+			const FVector FXLocation = FromLocation + DashDirection * AlongDist;
 
-			PathComp->ReinitializeSystem();
-			PathComp->Activate(true);
+			UNiagaraComponent* PathComp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				World,
+				PathFX,
+				FXLocation,
+				PathRotation,
+				FVector(1.f),
+				/*bAutoDestroy=*/false,
+				/*bAutoActivate=*/true);
 
-			ScheduleDestroyNiagara(World, PathComp, TeleportPathFXDuration);
+			if (PathComp)
+			{
+				// 资产若没有这些 User 参数会被安全忽略（当前资产确实没有），
+				// 保留是为了以后换成支持拉伸的特效时能直接生效。
+				PathComp->SetNiagaraVariableFloat(TEXT("User.PathLength"), ActualDistance);
+				PathComp->SetNiagaraVariableVec3(TEXT("User.EndPoint"), FinalLocation);
+
+				PathComp->ReinitializeSystem();
+				PathComp->Activate(true);
+
+				// 用 World 作 owner 的定时器统一销毁，方块先被回收也不影响清理
+				ScheduleDestroyNiagara(World, PathComp, TeleportPathFXDuration);
+			}
 		}
 	}
 
@@ -321,25 +353,75 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 		FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_TeleportPath), false, OwnerChar);
 		QueryParams.AddIgnoredActor(OwnerChar);
 
-		const float HalfHeight = FMath::Max(ActualDistance * 0.5f, TeleportPathRadius);
+		// 沿路径按间距做多个球形检测，而不是一个大胶囊。
+		// 原因：胶囊的长轴方向与实际感受不符（斜向冲刺时会感到判定歪了），
+		// 而且和自然轨迹"一串球"的视觉语言保持一致。
+		const float PathSpacing = FMath::Max(TeleportPathCheckSpacing, 10.f);
+		const FCollisionShape PathShape = FCollisionShape::MakeSphere(TeleportPathRadius);
 
-		World->OverlapMultiByObjectType(
-			Overlaps,
-			(FromLocation + FinalLocation) * 0.5f,
-			DashDirection.Rotation().Quaternion(),
-			FCollisionObjectQueryParams(ECC_Pawn),
-			FCollisionShape::MakeCapsule(TeleportPathRadius, HalfHeight),
-			QueryParams);
+		// 至少有一个球落在起点，避免极短距离时漏判
+		const int32 SegmentCount = FMath::Max(1, FMath::CeilToInt(ActualDistance / PathSpacing));
 
-		// Overlap 对同一敌人会返回多条结果，必须去重，否则重复伤害 + 特效刷屏
+		// Overlap 对同一敌人会返回多条结果，多个球之间也会重复扫到同一敌人，
+		// 必须统一去重，否则重复伤害 + 特效刷屏
 		TSet<ACS_EnemyCharacter*> PathEnemies;
-		for (const FOverlapResult& Overlap : Overlaps)
+
+		for (int32 Index = 0; Index <= SegmentCount; ++Index)
 		{
-			if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+			const float AlongDist = ActualDistance * (static_cast<float>(Index) / SegmentCount);
+			const FVector CheckLocation = FromLocation + DashDirection * AlongDist;
+
+			Overlaps.Reset();
+			const bool bFound = World->OverlapMultiByObjectType(
+				Overlaps,
+				CheckLocation,
+				FQuat::Identity,
+				FCollisionObjectQueryParams(ECC_Pawn),
+				PathShape,
+				QueryParams);
+
+			if (bFound)
 			{
-				PathEnemies.Add(Found);
+				for (const FOverlapResult& Overlap : Overlaps)
+				{
+					if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+					{
+						PathEnemies.Add(Found);
+					}
+				}
+			}
+
+#if ENABLE_DRAW_DEBUG
+			// 在真实检测点画球：与上面的 Overlap 用同一坐标、同一半径，
+			// 所以看到的每个球就是实际生效的判定范围。
+			if (bShowDebugDraw)
+			{
+				const FColor SphereColor = bFound ? FColor::Red : FColor(90, 90, 90);
+				DrawDebugSphere(World, CheckLocation, TeleportPathRadius,
+					/*Segments=*/12, SphereColor, /*bPersistentLines=*/false,
+					/*LifeTime=*/2.f, /*DepthPriority=*/0, /*Thickness=*/1.f);
+			}
+#endif
+		}
+
+#if ENABLE_DRAW_DEBUG
+		// 起止位置各标一个点，方便确认冲刺的真实起止（撞墙会被截断）
+		if (bShowDebugDraw)
+		{
+			DrawDebugPoint(World, FromLocation, 16.f, FColor::Cyan, false, 2.f);
+			DrawDebugPoint(World, FinalLocation, 16.f, FColor::Yellow, false, 2.f);
+
+			// 连到被命中的敌人
+			for (const ACS_EnemyCharacter* HitEnemy : PathEnemies)
+			{
+				if (HitEnemy)
+				{
+					DrawDebugLine(World, FromLocation, HitEnemy->GetActorLocation(),
+						FColor::Orange, false, 2.f, 0, 1.5f);
+				}
 			}
 		}
+#endif
 
 		for (ACS_EnemyCharacter* Target : PathEnemies)
 		{

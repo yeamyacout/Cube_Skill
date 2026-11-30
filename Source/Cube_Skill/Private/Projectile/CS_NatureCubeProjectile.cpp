@@ -8,10 +8,14 @@
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "DrawDebugHelpers.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
+#include "Projectile/CS_TrailSlowField.h"
+#include "Projectile/CS_TrailGroup.h"
+#include "Projectile/CS_TrailMark.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -126,11 +130,20 @@ void ACS_NatureCubeProjectile::Tick(float DeltaSeconds)
 		}
 	}
 
-	// 周期性让轨迹上的敌人减速
+	// 轨迹标记老化：每帧推进寿命，到期的雾从减速源里摘掉。
+	// 粒子特效的销毁由各自的定时器负责，这里只管减速判定用的数据。
+	for (FTrailSlowPoint& Point : TrailSlowPoints)
+	{
+		Point.RemainingLife -= DeltaSeconds;
+	}
+
+	// 周期检测：即使方块已经回收（bTrailActive=false），
+	// 地面上还活着的雾仍要继续减速，所以这里不判断 bTrailActive。
 	TrailSlowElapsed += DeltaSeconds;
 	if (TrailSlowElapsed >= TrailSlowCheckInterval)
 	{
 		TrailSlowElapsed = 0.f;
+		RemoveExpiredTrailMarks();
 		ApplyTrailSlow();
 	}
 }
@@ -139,7 +152,107 @@ void ACS_NatureCubeProjectile::Tick(float DeltaSeconds)
 void ACS_NatureCubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	bTrailActive = false;
+
+	// 方块即将销毁，但地面上的绿雾还要继续减速 ——
+	// 交给独立的减速场接管剩余未到期的雾点，否则雾会"看得见但不生效"。
+	HandOffTrailToSlowField();
+
 	Super::EndPlay(EndPlayReason);
+}
+
+
+void ACS_NatureCubeProjectile::HandOffTrailToSlowField()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 只交接还没到期的点
+	TArray<FVector> RemainingPoints;
+	float LongestLife = 0.f;
+	for (const FTrailSlowPoint& Point : TrailSlowPoints)
+	{
+		if (Point.RemainingLife > 0.f)
+		{
+			RemainingPoints.Add(Point.Location);
+			LongestLife = FMath::Max(LongestLife, Point.RemainingLife);
+		}
+	}
+
+	// 交接后由减速场全权负责，本地列表清空避免重复生效
+	TrailSlowPoints.Reset();
+
+	if (RemainingPoints.Num() == 0)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Owner = GetOwner();          // 归属玩家，便于后续判定伤害来源
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	ACS_TrailSlowField* Field = World->SpawnActor<ACS_TrailSlowField>(
+		ACS_TrailSlowField::StaticClass(), FTransform::Identity, Params);
+
+	if (!Field)
+	{
+		return;
+	}
+
+	// 寿命取最长剩余值：减速场活到最后一点雾也消失为止
+	Field->InitField(RemainingPoints, TrailSlowRadius, SlowRatio, SlowDuration,
+		TrailSlowCheckInterval, LongestLife, GetOwner());
+}
+
+
+void ACS_NatureCubeProjectile::ApplyHandCubeRotation(const FQuat& ModelRotation)
+{
+	// 把手上方块的【模型旋转】叠加到方块自身的世界朝向上。
+	// 这样方块飞出去后，"左右面" = 它自己模型坐标系的 ±Y，
+	// 无论朝世界哪个方向飞，两个球永远贴在它自己的两个面上，
+	// 不会像之前那样"换了飞行方向球就飘到方块外面"。
+	//
+	// 保留原有世界朝向（来自相机）再左乘模型旋转：
+	// 既保持方块"朝向飞行方向"的视觉，又把翻转信息带了进去。
+	const FQuat NewRotation = GetActorQuat() * ModelRotation.GetNormalized();
+
+	SetActorRotation(NewRotation, ETeleportType::TeleportPhysics);
+}
+
+
+void ACS_NatureCubeProjectile::GetEnemyDetectSpheres(TArray<FDetectSphere>& OutSpheres) const
+{
+	// 左右两面的世界方向 = 方块自身模型坐标系的右向量。
+	// 这样方块朝任何方向飞，两个球都严格贴在它自己的左右两个面上。
+	const FVector SideDir = GetActorRightVector();
+
+	// 球心落在【面外侧】，让判定区域从方块表面往外延伸，而不是从中心算起。
+	// 方块半边长以方块实际包围盒为准（蓝图里改缩放了也能正确跟随）。
+	const FVector Center = GetActorLocation();
+	const float HalfSize = GetCubeHalfExtent();
+	const float CenterOffset = HalfSize + SideSphereRadius;
+
+	OutSpheres.Add(FDetectSphere(Center + SideDir * CenterOffset, SideSphereRadius));
+	OutSpheres.Add(FDetectSphere(Center - SideDir * CenterOffset, SideSphereRadius));
+}
+
+
+float ACS_NatureCubeProjectile::GetCubeHalfExtent() const
+{
+	// 优先用方块网格的真实包围盒，蓝图里改了缩放也能正确跟随；
+	// 拿不到网格时退回 HalfSizeFallback（引擎默认 Cube 是 100cm，半边长 50）。
+	float HalfSize = HalfSizeFallback;
+
+	if (MeshComponent && MeshComponent->GetStaticMesh())
+	{
+		const FBoxSphereBounds Bounds = MeshComponent->Bounds;
+		// 取水平面两轴较大者：非等比缩放时保证球不会陷进方块里
+		HalfSize = FMath::Max(Bounds.BoxExtent.X, Bounds.BoxExtent.Y);
+	}
+
+	return FMath::Max(HalfSize, 1.f) + SideSphereSurfaceGap;
 }
 
 
@@ -162,10 +275,13 @@ void ACS_NatureCubeProjectile::SpawnTrailMark()
 		return;
 	}
 
+	// 特效与减速点共用同一个坐标，保证"看到的雾"和"生效的减速区"严格重合
+	const FVector MarkLocation = GetActorLocation();
+
 	UNiagaraComponent* Comp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
 		World,
 		FX,
-		GetActorLocation(),
+		MarkLocation,
 		FRotator::ZeroRotator,
 		FVector(TrailFXScale),
 		/*bAutoDestroy=*/false,
@@ -173,22 +289,119 @@ void ACS_NatureCubeProjectile::SpawnTrailMark()
 
 	// 轨迹存活 TrailLifetime 秒后自动清理
 	CSANatureCubeLocals::ScheduleDestroyNiagara(World, Comp, TrailLifetime);
+
+	// 关键：把这一团绿雾登记为减速源。
+	// 记录的是【生成时的世界坐标】，方块之后飞走也不影响它继续生效，
+	// 这样才符合"路径留雾、雾会减速"的设计。
+	FTrailSlowPoint& NewPoint = TrailSlowPoints.AddDefaulted_GetRef();
+	NewPoint.Location = MarkLocation;
+	NewPoint.RemainingLife = TrailLifetime;
+
+	// 同时在这个位置生成一个真正的路径点 Actor。
+	// 它带碰撞体与 ICS_TrailReactive 接口，雷电方块飞过时能检测到并触发整条轨迹。
+	SpawnTrailMarkActor(MarkLocation, FX);
 }
 
 
-void ACS_NatureCubeProjectile::ApplyTrailSlow()
+ACS_TrailGroup* ACS_NatureCubeProjectile::EnsureTrailGroup()
 {
-	if (!bTrailActive)
+	if (ActiveTrailGroup.IsValid())
 	{
-		return;
+		return ActiveTrailGroup.Get();
 	}
 
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Owner = GetOwner();
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	ACS_TrailGroup* Group = World->SpawnActor<ACS_TrailGroup>(
+		ACS_TrailGroup::StaticClass(), FTransform::Identity, Params);
+
+	if (Group)
+	{
+		Group->SetIgnoredActor(GetOwner());
+		Group->SetLifetime(TrailLifetime);
+
+		// 沿用方块自身的调试开关：在 BP_NatureCube 勾 bShowDebugDraw，
+		// 轨迹的判定范围也会一起画出来，不用再去单独找轨迹组。
+		Group->SetShowDebugDraw(bShowDebugDraw);
+
+		ActiveTrailGroup = Group;
+	}
+
+	return Group;
+}
+
+
+void ACS_NatureCubeProjectile::SpawnTrailMarkActor(const FVector& Location, UNiagaraSystem* FX)
+{
 	UWorld* World = GetWorld();
 	if (!World)
 	{
 		return;
 	}
 
+	// 没有轨迹组就创建一条：同一次飞行生成的所有点归同一组，
+	// 这样"电一个点"才能导向整条路径。
+	ACS_TrailGroup* Group = EnsureTrailGroup();
+	if (!Group)
+	{
+		return;
+	}
+
+	FActorSpawnParameters Params;
+	Params.Owner = GetOwner();
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	ACS_TrailMark* Mark = World->SpawnActor<ACS_TrailMark>(
+		ACS_TrailMark::StaticClass(), Location, FRotator::ZeroRotator, Params);
+
+	if (!Mark)
+	{
+		return;
+	}
+
+	Mark->SetMarkLifetime(TrailLifetime);
+	Mark->SetTrailFX(FX, TrailFXScale);
+
+	// 登记到组里，建立"我属于这条轨迹"的关系
+	Group->RegisterMark(Mark);
+}
+
+
+void ACS_NatureCubeProjectile::RemoveExpiredTrailMarks()
+{
+	// 倒序遍历删除：删除元素不会影响尚未处理的下标。
+	// 标记按生成顺序追加，越靠前越老，但这里不依赖该假设，
+	// 完整扫一遍更稳妥。
+	for (int32 Index = TrailSlowPoints.Num() - 1; Index >= 0; --Index)
+	{
+		if (TrailSlowPoints[Index].RemainingLife <= 0.f)
+		{
+			// UE5.8 的 RemoveAt 第三参是 EAllowShrinking 枚举，不能直接传 bool，
+			// 这里只传下标与数量，用默认值。
+			TrailSlowPoints.RemoveAt(Index, /*Count=*/1);
+		}
+	}
+}
+
+
+void ACS_NatureCubeProjectile::ApplyTrailSlow()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 传感器：所有存活绿雾共同决定"这一帧谁在雾里"
+	TSet<ACS_EnemyCharacter*> UniqueEnemies;
 	TArray<FOverlapResult> Overlaps;
 
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_NatureTrail), false, this);
@@ -197,30 +410,75 @@ void ACS_NatureCubeProjectile::ApplyTrailSlow()
 		QueryParams.AddIgnoredActor(GetOwner());
 	}
 
-	const bool bFound = World->OverlapMultiByObjectType(
-		Overlaps,
-		GetActorLocation(),
-		FQuat::Identity,
-		FCollisionObjectQueryParams(ECC_Pawn),
-		FCollisionShape::MakeSphere(TrailSlowRadius),
-		QueryParams);
+	const FCollisionShape TrailShape = FCollisionShape::MakeSphere(TrailSlowRadius);
 
-	if (!bFound)
+	// 逐个绿雾做球形检测。
+	// 关键：判定球心是【每个绿雾自己的坐标】，不是方块位置 ——
+	// 方块飞走后，留在原地的雾依然能减速走进来的敌人。
+	for (const FTrailSlowPoint& Point : TrailSlowPoints)
 	{
-		return;
-	}
+		Overlaps.Reset();
 
-	// Overlap 对同一敌人会返回多条结果，先去重
-	TSet<ACS_EnemyCharacter*> UniqueEnemies;
-	for (const FOverlapResult& Overlap : Overlaps)
-	{
-		if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+		const bool bFound = World->OverlapMultiByObjectType(
+			Overlaps,
+			Point.Location,
+			FQuat::Identity,
+			FCollisionObjectQueryParams(ECC_Pawn),
+			TrailShape,
+			QueryParams);
+
+		if (!bFound)
 		{
-			UniqueEnemies.Add(Found);
+			continue;
+		}
+
+		// 同一敌人可能同时落在多团雾的重叠区，用 TSet 收敛；
+		// 否则会对同一敌人重复调用 ApplySlow，减速被反复乘算成近乎静止。
+		for (const FOverlapResult& Overlap : Overlaps)
+		{
+			if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+			{
+				UniqueEnemies.Add(Found);
+			}
 		}
 	}
 
-	// 轨迹减速沿用 SlowDuration，让敌人离开气体后仍保持一段减速
+#if ENABLE_DRAW_DEBUG
+	// 为每团绿雾都画一个减速球（绿=这团雾里有敌人，暗绿=空雾），
+	// 这样能直观看出"路径上到底哪一段在生效"。
+	if (bShowDebugDraw)
+	{
+		TArray<FOverlapResult> DebugOverlaps;
+		TArray<TWeakObjectPtr<ACS_EnemyCharacter>> DebugHits;
+
+		for (const FTrailSlowPoint& Point : TrailSlowPoints)
+		{
+			// 单独再查一次，仅用于判断"这团雾自己有没有敌人"，
+			// 好让每团雾独立变色；上面那次查询结果已合并进 UniqueEnemies，无法区分归属。
+			DebugOverlaps.Reset();
+			DebugHits.Reset();
+
+			if (World->OverlapMultiByObjectType(
+				DebugOverlaps, Point.Location, FQuat::Identity,
+				FCollisionObjectQueryParams(ECC_Pawn), TrailShape, QueryParams))
+			{
+				for (const FOverlapResult& Overlap : DebugOverlaps)
+				{
+					if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+					{
+						DebugHits.AddUnique(Found);
+					}
+				}
+			}
+
+			const FColor TrailColor = DebugHits.Num() > 0 ? FColor::Green : FColor(0, 90, 0);
+			DrawDetectDebugSphere(Point.Location, TrailSlowRadius, TrailColor,
+				TrailDebugDrawDuration, DebugHits);
+		}
+	}
+#endif
+
+	// 一次检测内每个敌人只施加一次减速（已在上面去重）
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
 		if (Enemy)

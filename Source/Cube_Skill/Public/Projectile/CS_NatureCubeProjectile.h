@@ -29,6 +29,18 @@ class CUBE_SKILL_API ACS_NatureCubeProjectile : public ACS_CubeProjectile
 public:
 	ACS_NatureCubeProjectile();
 
+	/**
+	 * 把手上方块的翻转姿态写进方块自身的旋转
+	 *
+	 * 这是"两个球永远贴在方块自己的左右面上"的关键：
+	 *   球的朝向取自方块自身坐标系的 ±Y，
+	 *   所以只要把玩家的翻转结果作用到方块自己的旋转上，
+	 *   无论方块飞向世界哪个方向，两球都会跟着方块的面走。
+	 *
+	 * @param ModelRotation 手上方块相对基准的姿态（来自旋转组件的 DisplayQuat）
+	 */
+	void ApplyHandCubeRotation(const FQuat& ModelRotation);
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -37,13 +49,54 @@ protected:
 	/** 命中敌人时施加中毒、减速、自然标记 */
 	virtual void OnEnemyHitEffect(ACS_EnemyCharacter* Enemy) override;
 
+	/**
+	 * 攻击判定形态：方块【左右两个面】各一个球
+	 *
+	 * 之前是"以方块为中心的一整圈球"，
+	 * 现在改成"贴住左右两个外表面各生成一个球"，
+	 * 玩家旋转手中方块即可改变这两个球的朝向，
+	 * 与设计中"通过旋转方块决定能力释放朝向"一致。
+	 */
+	virtual void GetEnemyDetectSpheres(TArray<FDetectSphere>& OutSpheres) const override;
+
+	/** 取方块水平面的半边长（cm），用于把球心推到外表面 */
+	float GetCubeHalfExtent() const;
+
 	// ========== 1. 飞行轨迹 ==========
 
-	/** 在方块当前位置留下一个轨迹标记 */
+	/** 在方块当前位置留下一个轨迹标记（同时登记为减速源） */
 	void SpawnTrailMark();
 
-	/** 让范围内的敌人减速（轨迹残留效果） */
+	/**
+	 * 在该位置生成一个真正的路径点 Actor
+	 *
+	 * 与纯数据的 FTrailSlowPoint 并行存在：
+	 *   FTrailSlowPoint 负责减速判定（便宜）
+	 *   ACS_TrailMark   负责被方块检测与触发（有碰撞体和接口）
+	 */
+	void SpawnTrailMarkActor(const FVector& Location, UNiagaraSystem* FX);
+
+	/** 取得（必要时创建）本颗方块所属的轨迹组 */
+	class ACS_TrailGroup* EnsureTrailGroup();
+
+	/**
+	 * 检测【所有存活轨迹标记】周围的敌人并减速
+	 *
+	 * 与旧实现的区别：旧版检测的是方块当前位置，导致"留下绿雾但雾不减速"；
+	 * 现在检测的是每个标记自己的世界坐标，绿雾才是真正的减速区域。
+	 */
 	void ApplyTrailSlow();
+
+	/** 清理已到期的轨迹标记（按时间到期的点从数组里摘掉） */
+	void RemoveExpiredTrailMarks();
+
+	/**
+	 * 把剩余未到期的绿雾交给独立的减速场接管
+	 *
+	 * 方块销毁后 Tick 会停，自身无法再检测范围；
+	 * 交给 ACS_TrailSlowField 后，地面上的雾能继续减速直到各自寿命结束。
+	 */
+	void HandOffTrailToSlowField();
 
 	// ========== 2. 敌人在身上的标记 ==========
 
@@ -81,6 +134,19 @@ protected:
 	/** 轨迹减速的检测间隔（秒） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.05", Units = "s"))
 	float TrailSlowCheckInterval = 0.5f;
+
+	/**
+	 * 轨迹减速球的调试显示持续时间（秒）
+	 *
+	 * 为什么不能直接用 TrailSlowCheckInterval：
+	 * 轨迹检测是 0.5 秒一次的低频检测，若球的存活时间也只有 0.5 秒，
+	 * 就会在"刚好消失→下一帧重画"之间反复，画面上是闪烁的断续球。
+	 * 这里给一个明显大于检测间隔的值，让球在两次检测之间持续可见。
+	 *
+	 * 3 秒 = 覆盖约 6 次检测周期，飞行中始终稳定可见。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail|Debug", meta = (ClampMin = "0.05", Units = "s"))
+	float TrailDebugDrawDuration = 3.f;
 
 	// ========== 负面状态参数 ==========
 
@@ -126,7 +192,50 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|NatureMark", meta = (ClampMin = "0.01"))
 	float MarkFXScale = 1.f;
 
+	// ========== 左右两面攻击判定 ==========
+
+	/** 左右两面攻击球的半径（cm） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Attack", meta = (ClampMin = "1.0", Units = "cm"))
+	float SideSphereRadius = 120.f;
+
+	/** 调整左右两球相对方块外表面的额外外扩距离（cm），0 = 正好贴着表面 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Attack", meta = (ClampMin = "0.0", Units = "cm"))
+	float SideSphereSurfaceGap = 0.f;
+
+	/** 拿不到方块网格时使用的半边长兜底值（cm），引擎默认 Cube 是 100cm */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Attack", meta = (ClampMin = "1.0", Units = "cm"))
+	float HalfSizeFallback = 50.f;
+
 private:
+	/**
+	 * 本颗方块生成的轨迹组（弱引用）
+	 *
+	 * 同一次飞行产生的所有 ACS_TrailMark 都登记到这一个组里，
+	 * 方块销毁后组仍独立存活，负责在"电一个点"时广播整条路径。
+	 */
+	TWeakObjectPtr<class ACS_TrailGroup> ActiveTrailGroup;
+
+	// ========== 轨迹减速点 ==========
+
+	/**
+	 * 一个轨迹减速源（对应地面上的一团绿雾）
+	 *
+	 * 存位置 + 剩余寿命，而不是直接持有特效组件：
+	 * 减速判定只需要坐标，特效组件的销毁由定时器自己负责，
+	 * 两者解耦后，即使特效被提前回收，减速区域也不会跟着失效。
+	 */
+	struct FTrailSlowPoint
+	{
+		/** 绿雾所在的世界坐标（减速判定球心） */
+		FVector Location = FVector::ZeroVector;
+
+		/** 剩余存活时间（秒），减到 0 后从数组移除 */
+		float RemainingLife = 0.f;
+	};
+
+	/** 当前所有存活的轨迹减速点（按生成顺序追加，旧点先到期） */
+	TArray<FTrailSlowPoint> TrailSlowPoints;
+
 	/** 上次生成轨迹标记的位置，用于控制间距 */
 	FVector LastTrailLocation = FVector::ZeroVector;
 

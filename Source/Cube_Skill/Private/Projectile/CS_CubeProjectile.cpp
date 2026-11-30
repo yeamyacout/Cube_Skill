@@ -10,11 +10,13 @@
 #include "Engine/OverlapResult.h"
 #include "Engine/StaticMesh.h"
 #include "Engine/World.h"
+#include "DrawDebugHelpers.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/ProjectileMovementComponent.h"
+#include "Interface/CS_TrailInterfaces.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/BodyInstance.h"
 #include "TimerManager.h"
@@ -329,6 +331,55 @@ void ACS_CubeProjectile::ApplyLaunchVelocity()
 }
 
 
+void ACS_CubeProjectile::DrawDetectDebugSphere(const FVector& Center, float Radius, const FColor& DrawColor,
+	float LifeTime, TConstArrayView<TWeakObjectPtr<ACS_EnemyCharacter>> HitEnemies) const
+{
+#if ENABLE_DRAW_DEBUG
+	if (!bShowDebugDraw)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// bPersistentLines=false + LifeTime：靠"下一帧把上一帧顶掉"实现单球刷新，
+	// 不用每帧手动清理，也不会因为 30Hz 检测而堆积成一片。
+	DrawDebugSphere(World, Center, Radius, /*Segments=*/16, DrawColor,
+		/*bPersistentLines=*/false, LifeTime, /*DepthPriority=*/0, /*Thickness=*/1.2f);
+
+	// 在扫到的敌人位置打点 + 连线：能一眼看出"这次扫描到底锁定了谁"
+	for (const TWeakObjectPtr<ACS_EnemyCharacter>& WeakEnemy : HitEnemies)
+	{
+		if (const ACS_EnemyCharacter* Enemy = WeakEnemy.Get())
+		{
+			const FVector EnemyLoc = Enemy->GetActorLocation();
+			DrawDebugLine(World, Center, EnemyLoc, DrawColor, false, LifeTime, 0, 1.5f);
+			DrawDebugPoint(World, EnemyLoc, /*Size=*/12.f, DrawColor, false, LifeTime);
+		}
+	}
+#endif // ENABLE_DRAW_DEBUG
+}
+
+
+FGameplayTag ACS_CubeProjectile::GetCubeTag() const
+{
+	// 基类无元素概念；子类（雷电/自然/火焰）各自覆盖。
+	return FGameplayTag();
+}
+
+
+void ACS_CubeProjectile::GetEnemyDetectSpheres(TArray<FDetectSphere>& OutSpheres) const
+{
+	// 默认形态：以方块为中心的一个球。
+	// 子类想要"多面攻击"就覆盖这个函数，返回自己的球。
+	OutSpheres.Add(FDetectSphere(GetActorLocation(), EnemyDetectRadius));
+}
+
+
 void ACS_CubeProjectile::CheckNearbyEnemies()
 {
 	// 已销毁/已回收完毕就彻底停掉
@@ -357,37 +408,104 @@ void ACS_CubeProjectile::CheckNearbyEnemies()
 		return;
 	}
 
-	const FVector Center = GetActorLocation();
-
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_EnemyDetect), false, this);
 	if (GetOwner())
 	{
 		QueryParams.AddIgnoredActor(GetOwner());
 	}
 
-	TArray<FOverlapResult> Overlaps;
-	const FCollisionShape Shape = FCollisionShape::MakeSphere(EnemyDetectRadius);
+	// 本帧要检测的所有球形范围：默认只有中心一个球，
+	// 子类（如自然方块）可覆盖成"左右两面各一个球"。
+	TArray<FDetectSphere> DetectSpheres;
+	GetEnemyDetectSpheres(DetectSpheres);
 
-	const bool bFound = World->OverlapMultiByObjectType(
-		Overlaps, Center, FQuat::Identity,
-		FCollisionObjectQueryParams(ECC_Pawn),
-		Shape, QueryParams);
-
-	if (!bFound)
+	if (DetectSpheres.Num() == 0)
 	{
 		return;
 	}
 
+	TArray<FOverlapResult> Overlaps;
+
 	// Overlap 对同一个敌人会返回多条结果（敌人有多个碰撞体），
-	// 必须先去重，否则一次检测会对同一敌人重复命中 N 次
+	// 多个检测球之间也会重复扫到同一个敌人，必须统一去重，
+	// 否则一次检测会对同一敌人重复命中 N 次
 	// （表现为"敌人一直受攻击 + 特效刷屏"）。
 	TSet<ACS_EnemyCharacter*> UniqueEnemies;
-	for (const FOverlapResult& Overlap : Overlaps)
+
+	// 敌方物体类型 + 轨迹点类型。轨迹点必须设成 ECC_WorldDynamic 才会被这里扫到。
+	FCollisionObjectQueryParams ObjectParams;
+	ObjectParams.AddObjectTypesToQuery(ECC_Pawn);
+	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
+
+	for (const FDetectSphere& Sphere : DetectSpheres)
 	{
-		if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+		if (Sphere.Radius <= 0.f)
 		{
-			UniqueEnemies.Add(Found);
+			continue;
 		}
+
+		Overlaps.Reset();
+
+		if (!World->OverlapMultiByObjectType(
+			Overlaps, Sphere.Center, FQuat::Identity,
+			ObjectParams,
+			FCollisionShape::MakeSphere(Sphere.Radius), QueryParams))
+		{
+			continue;
+		}
+
+		for (const FOverlapResult& Overlap : Overlaps)
+		{
+			AActor* Other = Overlap.GetActor();
+			if (!Other || Other == this)
+			{
+				continue;
+			}
+
+			// 敌人：正常结算
+			if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Other))
+			{
+				UniqueEnemies.Add(Found);
+				continue;
+			}
+
+			// 轨迹点：用接口判断（不 Cast 具体类，方便以后扩展新轨迹类型）。
+			// 只有"激活性"元素才触发轨迹（雷电/火焰），
+			// 自然方块是轨迹的制造者，它飞过自己的或其他自然轨迹时不应触发，
+			// 否则新轨迹一生成就会把之前留下的轨迹染成紫色。
+			if (Other->Implements<UCS_TrailReactive>() && CanTriggerTrails())
+			{
+				ICS_TrailReactive::Execute_OnCubeOverlap(Other, this, GetCubeTag());
+			}
+		}
+	}
+
+#if ENABLE_DRAW_DEBUG
+	// 调试绘制放在"是否找到敌人"判断之前：
+	// 没扫到敌人时同样要画出空球，否则最该排查的"范围根本没覆盖到"反而看不见。
+	// 每个检测球都画（自然方块是左右两面共两个）。
+	if (bShowDebugDraw)
+	{
+		TArray<TWeakObjectPtr<ACS_EnemyCharacter>> DebugHits;
+		DebugHits.Reserve(UniqueEnemies.Num());
+		for (ACS_EnemyCharacter* Found : UniqueEnemies)
+		{
+			DebugHits.Add(Found);
+		}
+
+		// 扫到敌人画青色，空球画红色，一眼区分"覆盖到了"和"没覆盖到"
+		const FColor DebugColor = UniqueEnemies.Num() > 0 ? FColor::Cyan : FColor::Red;
+		for (const FDetectSphere& Sphere : DetectSpheres)
+		{
+			DrawDetectDebugSphere(Sphere.Center, Sphere.Radius, DebugColor,
+				EnemyDetectInterval, DebugHits);
+		}
+	}
+#endif
+
+	if (UniqueEnemies.Num() == 0)
+	{
+		return;
 	}
 
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)

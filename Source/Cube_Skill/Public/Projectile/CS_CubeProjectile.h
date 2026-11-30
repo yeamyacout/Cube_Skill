@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
+#include "GameplayTagContainer.h"
 #include "CS_CubeProjectile.generated.h"
 
 class UStaticMeshComponent;
@@ -75,6 +76,25 @@ public:
 
 	UPROPERTY(BlueprintAssignable, Category = "CS|Projectile")
 	FCSOnProjectileStateChanged OnStateChanged;
+
+	/**
+	 * 本方块的元素标签（雷电 / 火焰 / 自然…）
+	 *
+	 * 轨迹点靠它区分"是哪种能力撞上来的"，从而做出不同反应。
+	 * 子类覆盖返回自己的标签；基类返回空标签表示"无元素"。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Projectile")
+	virtual FGameplayTag GetCubeTag() const;
+
+	/**
+	 * 本方块的检测是否会触发路径点
+	 *
+	 * 默认关闭：普通方块不触发轨迹。
+	 * 只有"激活性"元素（雷电）打开它 ——
+	 * 自然方块是轨迹制造者，飞过轨迹时不应把轨迹染紫。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Projectile")
+	virtual bool CanTriggerTrails() const { return false; }
 
 protected:
 	virtual void BeginPlay() override;
@@ -276,6 +296,67 @@ protected:
 	/** 敌人检测间隔（秒） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|EnemyHit", meta = (ClampMin = "0.01"))
 	float EnemyDetectInterval = 0.03f;
+
+	/**
+	 * 一个球形检测范围
+	 *
+	 * 用自定义结构体而不是 FSphere：本项目只是传 中心+半径，
+	 * 自带类型可以少一层语义歧义（FSphere 在部分模块需额外 include）。
+	 */
+	struct FDetectSphere
+	{
+		FVector Center = FVector::ZeroVector;
+		float Radius = 0.f;
+
+		FDetectSphere() = default;
+		FDetectSphere(const FVector& InCenter, float InRadius)
+			: Center(InCenter), Radius(InRadius) {}
+	};
+
+	/**
+	 * 收集本帧要检测的球形范围（球心 + 半径）
+	 *
+	 * 默认实现：只有方块中心一个球（半径 EnemyDetectRadius）。
+	 * 子类可覆盖以改变攻击判定的空间形态，
+	 * 例如自然方块改成"左右两个面各一个球"。
+	 *
+	 * 为什么用"返回多个点"而不是给每个球挂 SphereComponent：
+	 *   挂组件会让敌人身上出现多个重叠体，每次 Overlap 返回更多重复结果，
+	 *   正是之前"一次检测重复命中 N 次"的根源；
+	 *   而纯查询点不产生任何碰撞体，结果干净且天然兼容去重逻辑。
+	 *
+	 * @param OutSpheres 输出：本帧需要检测的所有球（含球心和半径）
+	 */
+	virtual void GetEnemyDetectSpheres(TArray<FDetectSphere>& OutSpheres) const;
+
+	// ---------- 调试可视化 ----------
+
+	/**
+	 * 是否绘制检测范围（仅编辑器/PIE 有效，打包版自动编译掉）
+	 *
+	 * 绘制的是【真实检测发生的那一刻】的球体：
+	 *   红球 = 命中检测范围（EnemyDetectRadius）
+	 * 因为绘制点就在 Overlap 调用旁，所以看到的一定是实际生效的范围，
+	 * 而不是另写一套逻辑推算出来的值。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Debug")
+	bool bShowDebugDraw = false;
+
+	/**
+	 * 把一次球形 Overlap 的"命中瞬间"画出来
+	 *
+	 * 只在 bShowDebugDraw 开启时生效；生命周期取检测间隔，
+	 * 这样下一帧扫描会把旧球体顶掉，画面上永远只有一个球，
+	 * 不会因为高频检测而堆积出上百个球体。
+	 *
+	 * @param Center      球心（方块世界坐标）
+	 * @param Radius      半径
+	 * @param DrawColor   颜色
+	 * @param LifeTime    球的存活时间（秒），传检测间隔即可
+	 * @param HitEnemies  本次扫到的敌人（用于在敌人位置打点，直观看到"扫到了谁"）
+	 */
+	void DrawDetectDebugSphere(const FVector& Center, float Radius, const FColor& DrawColor,
+		float LifeTime, TConstArrayView<TWeakObjectPtr<ACS_EnemyCharacter>> HitEnemies) const;
 
 	/**
 	 * 回收过程中是否继续检测敌人

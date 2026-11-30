@@ -44,6 +44,12 @@ public:
 	/** 标记为可冲刺方块，供 PlayerController 判断 F 键是否生效 */
 	virtual bool SupportsTeleport() const override { return true; }
 
+	/** 雷电元素标签，轨迹点据此判断"是被雷电能力触发的" */
+	virtual FGameplayTag GetCubeTag() const override;
+
+	/** 雷电是激活性元素：飞过自然轨迹时会把整条轨迹激活成紫色 */
+	virtual bool CanTriggerTrails() const override { return true; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
@@ -76,6 +82,15 @@ protected:
 	/** 冲刺路径的伤害判定半径（cm） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|Damage", meta = (ClampMin = "1.0"))
 	float TeleportPathRadius = 120.f;
+
+	/**
+	 * 冲刺路径上相邻判定球的间距（cm）
+	 *
+	 * 路径伤害与调试显示都按这个间距沿路径布置球形判定。
+	 * 调小判定更连续（不会在两个球之间漏怪），但检测次数更多。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|Damage", meta = (ClampMin = "10.0", Units = "cm"))
+	float TeleportPathCheckSpacing = 150.f;
 
 	/**
 	 * 冲刺扫掠使用的碰撞半径（cm）
@@ -153,6 +168,27 @@ protected:
 	/** 冲刺路径闪电的持续时长（秒），到时自动销毁 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0.05", Units = "s"))
 	float TeleportPathFXDuration = 2.f;
+
+	/**
+	 * 冲刺路径上相邻特效的间距（cm）
+	 *
+	 * NS_Lightning_01b 没有暴露 PathLength/EndPoint 这类 User 参数，
+	 * 单个组件无法自动拉伸覆盖整条路径，只会在起点原地播放。
+	 * 所以改为沿路径按间距连续生成多个，拼出完整轨迹
+	 * （与自然方块留雾的做法一致）。
+	 *
+	 * 越小越连贯，但组件数量越多。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "10.0", Units = "cm"))
+	float TeleportPathFXSpacing = 150.f;
+
+	/**
+	 * 路径特效相对实际路径两端各额外延伸的距离（cm）
+	 *
+	 * 让特效略微超出起点和终点，避免"光头秃尾"看起来断掉。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0.0", Units = "cm"))
+	float TeleportPathFXEndPadding = 80.f;
 
 	/** 飞行光环的组件实例（由 BeginPlay 创建，EndPlay 清理） */
 	UPROPERTY()
