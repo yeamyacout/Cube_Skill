@@ -301,20 +301,47 @@ void ACS_TrailGroup::ApplySlowToEnemiesInTrail()
 		}
 
 		Overlaps.Reset();
-		if (!World->OverlapMultiByObjectType(
+		const bool bFound = World->OverlapMultiByObjectType(
 			Overlaps, Mark->GetActorLocation(), FQuat::Identity,
-			FCollisionObjectQueryParams(ECC_Pawn), Shape, QueryParams))
-		{
-			continue;
-		}
+			FCollisionObjectQueryParams(ECC_Pawn), Shape, QueryParams);
 
-		for (const FOverlapResult& Overlap : Overlaps)
+		if (bFound)
 		{
-			if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+			for (const FOverlapResult& Overlap : Overlaps)
 			{
-				UniqueEnemies.Add(Found);
+				if (ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+				{
+					UniqueEnemies.Add(Found);
+				}
 			}
 		}
+
+#if ENABLE_DRAW_DEBUG
+		// 调试绘制放在这里而不是 ApplyTrailEffectToEnemies：
+		// 那个函数只在轨迹被雷电激活时调用一次，
+		// 而方块飞行时真正每 0.5 秒执行的是本函数。
+		// 画在检测现场，看到的球就是实际生效的判定范围。
+		if (bShowDebugDraw)
+		{
+			const FColor DebugColor = bFound ? FColor::Red : FColor(90, 90, 90);
+			DrawDebugSphere(World, Mark->GetActorLocation(), TrailDetectRadius,
+				/*Segments=*/12, DebugColor, /*bPersistentLines=*/false,
+				/*LifeTime=*/TrailSlowCheckInterval * 2.f, /*DepthPriority=*/0, /*Thickness=*/1.5f);
+
+			if (bFound)
+			{
+				for (const FOverlapResult& Overlap : Overlaps)
+				{
+					if (const ACS_EnemyCharacter* Found = Cast<ACS_EnemyCharacter>(Overlap.GetActor()))
+					{
+						DrawDebugLine(World, Mark->GetActorLocation(),
+							Found->GetActorLocation(), FColor::Orange,
+							false, TrailSlowCheckInterval * 2.f, 0, 1.5f);
+					}
+				}
+			}
+		}
+#endif
 	}
 
 	// 减速由敌人自己管理：这里每 0.5 秒刷新一次，

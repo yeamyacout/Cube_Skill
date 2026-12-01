@@ -68,6 +68,13 @@ protected:
 	void SpawnTrailMark();
 
 	/**
+	 * 为单个路径点生成普通 Niagara 特效
+	 *
+	 * 用于绿色雾、吸收类等"每个点一个实例"的特效。
+	 */
+	void SpawnPointFX(const FVector& Location);
+
+	/**
 	 * 在该位置生成一个路径点 Actor
 	 *
 	 * 该点会登记到 ACS_TrailGroup，
@@ -110,6 +117,38 @@ protected:
 	/** 轨迹标记的缩放 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
 	float TrailFXScale = 1.f;
+
+	/**
+	 * 轨迹特效的发射球面半径（cm）
+	 *
+	 * 瘴气特效的 User.Extent 是粒子发射的球形半径，
+	 * 太小会导致粒子挤在一点、几乎不可见。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "10.0", Units = "cm"))
+	float TrailFXExtent = 250.f;
+
+	/** 轨迹特效亮度（User._Brightness），默认值偏暗 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0"))
+	float TrailFXBrightness = 2.f;
+
+	/**
+	 * 是否使用样条特效（整条路径一个）
+	 *
+	 * 关闭（默认）：每个路径点生成一个 TrailFX，适合绿色雾等普通特效。
+	 * 开启：整条路径共用一个 TrailSplineVFXClass 样条特效，
+	 *       适合 Spline VFX 这类依赖样条数据接口的资源。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	bool bUseSplineTrail = false;
+
+	/**
+	 * 轨迹的样条特效蓝图
+	 *
+	 * 默认用 BP_SplineVFX_MiasmaBoil（瘴气）。
+	 * 仅当 bUseSplineTrail 开启时使用。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	TSubclassOf<AActor> TrailSplineVFXClass;
 
 	/** 轨迹减速的生效半径（cm），会传给轨迹组作为判定半径 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "1.0", Units = "cm"))
@@ -182,6 +221,55 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Attack", meta = (ClampMin = "1.0", Units = "cm"))
 	float HalfSizeFallback = 50.f;
 
+	// ========== 左右两侧喷毒特效 ==========
+
+	/**
+	 * 两侧喷射的特效
+	 *
+	 * 默认用 FlameThrower 资源包里的 NS_Sprayer_Poison，
+	 * 分别挂在方块左右两个面上，朝外喷毒。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	TObjectPtr<UNiagaraSystem> SideSprayFX;
+
+	/** 是否启用两侧喷毒 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	bool bEnableSideSpray = true;
+
+	/** 喷毒特效的喷射距离（cm），对应 Niagara 的 User.Distance */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "1.0", Units = "cm"))
+	float SideSprayDistance = 200.f;
+
+	/** 喷毒特效的扩散角倍率（User._SpreadAngleScale），越大越散 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "0.0"))
+	float SideSpraySpread = 1.f;
+
+	/** 喷毒特效的整体缩放 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "0.01"))
+	float SideSprayScale = 1.f;
+
+	/**
+	 * 是否播放喷射自带的音效
+	 *
+	 * 关闭（默认）：方块飞行时不响，避免左右两个喷口同时出声太吵。
+	 * 开启：使用资源包里自带的毒液喷射音。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	bool bSideSprayAudioEnabled = false;
+
+	/** 左右两侧的喷毒组件（由 BeginPlay 创建，随方块一起销毁） */
+	UPROPERTY()
+	TObjectPtr<class UNiagaraComponent> SideSprayLeftComp;
+
+	UPROPERTY()
+	TObjectPtr<class UNiagaraComponent> SideSprayRightComp;
+
+	/** 生成两侧喷毒特效 */
+	void SpawnSideSpray();
+
+	/** 每帧把两侧喷毒同步到方块当前的两个面上 */
+	void UpdateSideSprayTransforms();
+
 private:
 	/**
 	 * 本颗方块生成的轨迹组（弱引用）
@@ -190,6 +278,37 @@ private:
 	 * 方块销毁后组仍独立存活，负责在"电一个点"时广播整条路径。
 	 */
 	TWeakObjectPtr<class ACS_TrailGroup> ActiveTrailGroup;
+
+	/**
+	 * 当前生成的瘴气样条特效 Actor
+	 *
+	 * NS_Spline_MiasmaBoil 的每个发射器都绑定 MySpline 数据接口，
+	 * 没有样条就什么都不显示，所以只能"一条路径一个样条特效"，
+	 * 不能像普通特效那样每个点单独生成。
+	 */
+	TWeakObjectPtr<AActor> TrailSplineActor;
+
+	/** 本颗方块飞行经过的路径点（世界坐标），用于重建样条 */
+	TArray<FVector> TrailSplinePoints;
+
+	/**
+	 * 瘴气样条是否已初始化
+	 *
+	 * 只允许在第一次建样条时 ReinitializeSystem；
+	 * 之后每次新增点只 UpdateSpline，否则飞行中每秒会重建几十次模拟，
+	 * 粒子永远来不及积累，画面上一片空白。
+	 */
+	bool bTrailSplineInitialized = false;
+
+	/**
+	 * 把当前收集到的路径点写入瘴气样条
+	 *
+	 * 每次新增路径点后调用，让瘴气带随飞行逐渐延长。
+	 */
+	void UpdateTrailSpline();
+
+	/** 从默认蓝图生成瘴气样条 Actor（不存在时创建） */
+	AActor* EnsureTrailSplineActor();
 
 	/** 上次生成轨迹标记的位置，用于控制间距 */
 	FVector LastTrailLocation = FVector::ZeroVector;
