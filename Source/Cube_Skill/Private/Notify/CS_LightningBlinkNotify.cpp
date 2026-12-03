@@ -6,30 +6,6 @@
 #include "GameFramework/Character.h"
 #include "NiagaraSystem.h"
 
-namespace
-{
-	ECS_LightningTeleportMode ResolveBlinkMode(UBlackboardComponent* Blackboard, FName KeyName, ECS_LightningTeleportMode Fallback)
-	{
-		if (!Blackboard || KeyName == NAME_None)
-		{
-			return Fallback;
-		}
-
-		const int32 Raw = Blackboard->GetValueAsInt(KeyName);
-		switch (Raw)
-		{
-		case 0:
-			return ECS_LightningTeleportMode::RandomOther;
-		case 1:
-			return ECS_LightningTeleportMode::ReturnCurrent;
-		case 2:
-			return ECS_LightningTeleportMode::ReturnFirst;
-		default:
-			return Fallback;
-		}
-	}
-}
-
 void UCS_LightningBlinkNotify::Notify(
 	USkeletalMeshComponent* MeshComp,
 	UAnimSequenceBase* Animation,
@@ -56,7 +32,7 @@ void UCS_LightningBlinkNotify::Notify(
 	}
 
 	FCS_LightningBlinkParams Params;
-	Params.Mode = ResolveBlinkMode(Blackboard, BlinkModeKeyName, FallbackMode);
+	Params.Mode = CS_ResolveBlinkModeFromBlackboard(Blackboard, BlinkModeKeyName, FallbackMode);
 	Params.PathDamage = PathDamage;
 	Params.PathRadius = PathRadius;
 	Params.PathFX = PathFX.Get();

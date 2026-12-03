@@ -31,37 +31,7 @@ namespace CSANatureCubeLocals
 
 	/** 自然属性标记特效 */
 	const TCHAR* const DefaultNatureMarkFXPath = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Orange.NS_Absorption_Orange");
-
-	/**
-	 * 延时后自动销毁特效
-	 *
-	 * 用【世界】作定时器 owner：方块回收后会 Destroy()，
-	 * 以方块为 owner 的定时器会一起失效，特效就再也删不掉了。
-	 */
-	void ScheduleDestroyNiagara(UWorld* World, UNiagaraComponent* Comp, float Delay)
-	{
-		if (!World || !Comp)
-		{
-			return;
-		}
-
-		TWeakObjectPtr<UNiagaraComponent> WeakComp(Comp);
-		FTimerHandle Handle;
-		World->GetTimerManager().SetTimer(
-			Handle,
-			FTimerDelegate::CreateWeakLambda(World, [WeakComp]()
-			{
-				if (UNiagaraComponent* C = WeakComp.Get())
-				{
-					C->Deactivate();
-					C->DestroyComponent();
-				}
-			}),
-			Delay,
-			/*bLoop=*/false);
-	}
 }
-
 
 ACS_NatureCubeProjectile::ACS_NatureCubeProjectile()
 {
@@ -225,7 +195,7 @@ void ACS_NatureCubeProjectile::SpawnTrailMark()
 		/*bAutoActivate=*/true);
 
 	// 轨迹存活 TrailLifetime 秒后自动清理
-	CSANatureCubeLocals::ScheduleDestroyNiagara(World, Comp, TrailLifetime);
+	ACS_CubeProjectile::ScheduleDestroyNiagara(World, Comp, TrailLifetime);
 
 	// 在这个位置生成一个真正的路径点 Actor。
 	// 它带碰撞体与 ICS_TrailReactive 接口，并归属于 ACS_TrailGroup，
@@ -422,7 +392,7 @@ UNiagaraComponent* ACS_NatureCubeProjectile::AttachMarkEffect(ACS_EnemyCharacter
 		Comp->SetWorldScale3D(FVector(MarkFXScale));
 	}
 
-	CSANatureCubeLocals::ScheduleDestroyNiagara(World, Comp, Duration);
+	ACS_CubeProjectile::ScheduleDestroyNiagara(World, Comp, Duration);
 
 	// 返回组件，调用方可以把它绑定到敌人身上，
 	// 这样敌人清除标记时能同步销毁这个特效。

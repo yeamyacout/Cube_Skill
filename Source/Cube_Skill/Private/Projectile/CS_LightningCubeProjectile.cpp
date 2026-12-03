@@ -27,38 +27,7 @@ namespace
 
 	/** 距离小于该值（cm）视为同一点，避免除零和退化扫掠 */
 	constexpr float MinValidDistance = 1.f;
-
-	/**
-	 * 延长特效存活时间后自动销毁
-	 *
-	 * 用【世界】作为定时器 owner，而不是方块：
-	 * 方块回收完成后会立即 Destroy()，以方块为 owner 的定时器会一起失效，
-	 * 导致特效永远收不到销毁指令（表现为"特效一直留在敌人身上"）。
-	 */
-	void ScheduleDestroyNiagara(UWorld* World, UNiagaraComponent* Comp, float Delay)
-	{
-		if (!World || !Comp)
-		{
-			return;
-		}
-
-		TWeakObjectPtr<UNiagaraComponent> WeakComp(Comp);
-		FTimerHandle Handle;
-		World->GetTimerManager().SetTimer(
-			Handle,
-			FTimerDelegate::CreateWeakLambda(World, [WeakComp]()
-			{
-				if (UNiagaraComponent* C = WeakComp.Get())
-				{
-					C->Deactivate();
-					C->DestroyComponent();
-				}
-			}),
-			Delay,
-			/*bLoop=*/false);
-	}
 }
-
 
 ACS_LightningCubeProjectile::ACS_LightningCubeProjectile()
 {

@@ -19,6 +19,7 @@
 #include "Interface/CS_TrailInterfaces.h"
 #include "PhysicalMaterials/PhysicalMaterial.h"
 #include "PhysicsEngine/BodyInstance.h"
+#include "NiagaraComponent.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -28,7 +29,6 @@
 #define CS_RECALL_CHECK_INTERVAL 0.016f
 // 推动敌人频率（秒）
 #define CS_ENEMY_PUSH_INTERVAL 0.033f
-
 
 ACS_CubeProjectile::ACS_CubeProjectile()
 {
@@ -1081,6 +1081,29 @@ void ACS_CubeProjectile::CheckRecallArrival()
 bool ACS_CubeProjectile::IsEnemyActor(const AActor* Actor)
 {
 	return Actor && Actor->IsA<ACS_EnemyCharacter>();
+}
+
+void ACS_CubeProjectile::ScheduleDestroyNiagara(UWorld* World, UNiagaraComponent* Comp, float Delay)
+{
+	if (!World || !Comp)
+	{
+		return;
+	}
+
+	TWeakObjectPtr<UNiagaraComponent> WeakComp(Comp);
+	FTimerHandle Handle;
+	World->GetTimerManager().SetTimer(
+		Handle,
+		FTimerDelegate::CreateWeakLambda(World, [WeakComp]()
+		{
+			if (UNiagaraComponent* C = WeakComp.Get())
+			{
+				C->Deactivate();
+				C->DestroyComponent();
+			}
+		}),
+		Delay,
+		false);
 }
 
 

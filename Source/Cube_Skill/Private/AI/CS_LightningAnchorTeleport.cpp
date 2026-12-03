@@ -15,6 +15,27 @@
 #include "Particles/ParticleSystem.h"
 #include "TimerManager.h"
 
+ECS_LightningTeleportMode CS_ResolveBlinkModeFromBlackboard(
+	UBlackboardComponent* Blackboard, FName KeyName, ECS_LightningTeleportMode Fallback)
+{
+	if (!Blackboard || KeyName == NAME_None)
+	{
+		return Fallback;
+	}
+
+	switch (Blackboard->GetValueAsInt(KeyName))
+	{
+	case 0:
+		return ECS_LightningTeleportMode::RandomOther;
+	case 1:
+		return ECS_LightningTeleportMode::ReturnCurrent;
+	case 2:
+		return ECS_LightningTeleportMode::ReturnFirst;
+	default:
+		return Fallback;
+	}
+}
+
 namespace
 {
 	void ApplyPathDamage(
