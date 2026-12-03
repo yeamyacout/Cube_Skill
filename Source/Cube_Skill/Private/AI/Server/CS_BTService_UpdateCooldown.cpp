@@ -33,8 +33,10 @@ UCS_BTService_UpdateCooldown::UCS_BTService_UpdateCooldown()
 
 	LightReadyKey.AddBoolFilter(this, GET_MEMBER_NAME_CHECKED(UCS_BTService_UpdateCooldown, LightReadyKey));
 	HeavyReadyKey.AddBoolFilter(this, GET_MEMBER_NAME_CHECKED(UCS_BTService_UpdateCooldown, HeavyReadyKey));
+	BlinkReadyKey.AddBoolFilter(this, GET_MEMBER_NAME_CHECKED(UCS_BTService_UpdateCooldown, BlinkReadyKey));
 	LightReadyKey.SelectedKeyName = TEXT("bLightReady");
 	HeavyReadyKey.SelectedKeyName = TEXT("bHeavyReady");
+	BlinkReadyKey.SelectedKeyName = TEXT("bBlinkReady");
 }
 
 void UCS_BTService_UpdateCooldown::InitializeFromAsset(UBehaviorTree& Asset)
@@ -45,11 +47,13 @@ void UCS_BTService_UpdateCooldown::InitializeFromAsset(UBehaviorTree& Asset)
 	{
 		LightReadyKey.ResolveSelectedKey(*BBAsset);
 		HeavyReadyKey.ResolveSelectedKey(*BBAsset);
+		BlinkReadyKey.ResolveSelectedKey(*BBAsset);
 	}
 	else
 	{
 		LightReadyKey.InvalidateResolvedKey();
 		HeavyReadyKey.InvalidateResolvedKey();
+		BlinkReadyKey.InvalidateResolvedKey();
 	}
 }
 
@@ -73,5 +77,9 @@ void UCS_BTService_UpdateCooldown::TickNode(UBehaviorTreeComponent& OwnerComp, u
 	if (HeavyReadyKey.IsSet())
 	{
 		BlackboardComp->SetValueAsBool(HeavyReadyKey.SelectedKeyName, IsCooldownReady(AbilitySystem, HeavyCooldownTag));
+	}
+	if (BlinkReadyKey.IsSet())
+	{
+		BlackboardComp->SetValueAsBool(BlinkReadyKey.SelectedKeyName, IsCooldownReady(AbilitySystem, BlinkCooldownTag));
 	}
 }

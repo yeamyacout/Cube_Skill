@@ -23,6 +23,16 @@ public:
 
 	virtual void Tick(float DeltaSeconds) override;
 
+	/**
+	 * 孢子小怪的同时存活上限（全项目唯一的数字来源）
+	 *
+	 * 为什么集中在这一处：AnimationNotify 负责生成、召唤阵负责实际落怪、
+	 * BT 服务负责"满员就不播蒙太奇"，三层都要同一个值。
+	 * 以前三层各写一份 2，改任何一处都会被另一处挡住，表现为"改了没反应"。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Spore", meta = (ClampMin = "0"))
+	int32 SporeMaxMinions = 2;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Health")
 	TObjectPtr<UCS_HealthComponent> HealthComponent;
 

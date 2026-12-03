@@ -4,7 +4,7 @@
 #include "BehaviorTree/BTTaskNode.h"
 #include "CS_BTTask_ChooseMoveGoal.generated.h"
 
-/** 同一种选点任务用枚举区分，后退、侧移、接近、探头不用各写一个类。 */
+/** 同一种选点任务用枚举区分，后退、侧移、接近、探头、围圈不用各写一个类。 */
 UENUM(BlueprintType)
 enum class ECS_EliteMoveGoal : uint8
 {
@@ -12,6 +12,14 @@ enum class ECS_EliteMoveGoal : uint8
 	Relocate UMETA(DisplayName = "侧移"),
 	Approach UMETA(DisplayName = "接近"),
 	Peek UMETA(DisplayName = "探头"),
+	Orbit UMETA(DisplayName = "围圈"),
+};
+
+/** 围圈切线方向要跨多次选点保持，写在实例内存里，不能放节点成员。 */
+struct FCS_ChooseMoveGoalMemory
+{
+	/** +1 / -1；0 表示尚未选定，第一次 Orbit 时随机。 */
+	float OrbitSideSign = 0.f;
 };
 
 UCLASS()
@@ -56,7 +64,16 @@ public:
 	UPROPERTY(EditAnywhere, Category = "CS|Goal", meta = (ClampMin = "0.0"))
 	float ComfortMax = 900.f;
 
+	/** 围圈理想半径：近了往外弹，远了往回补，落点在玩家周围这个圈上。 */
+	UPROPERTY(EditAnywhere, Category = "CS|Goal|Orbit", meta = (ClampMin = "0.0", EditCondition = "Goal == ECS_EliteMoveGoal::Orbit"))
+	float OrbitRadius = 750.f;
+
+	/** 沿切线再偏这么远，形成绕行而不是只做径向贴圈。 */
+	UPROPERTY(EditAnywhere, Category = "CS|Goal|Orbit", meta = (ClampMin = "0.0", EditCondition = "Goal == ECS_EliteMoveGoal::Orbit"))
+	float OrbitSideStep = 280.f;
+
 	/** 编辑器里只保存了键名。运行时 IsSet 看的是编号，原生节点要自己解析。 */
 	virtual void InitializeFromAsset(UBehaviorTree& Asset) override;
 	virtual EBTNodeResult::Type ExecuteTask(UBehaviorTreeComponent& OwnerComp, uint8* NodeMemory) override;
+	virtual uint16 GetInstanceMemorySize() const override { return sizeof(FCS_ChooseMoveGoalMemory); }
 };

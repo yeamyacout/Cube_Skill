@@ -29,10 +29,11 @@ public:
 	UPROPERTY(EditAnywhere, Category = "CS|Blackboard")
 	FBlackboardKeySelector NextLightIsThrowKey;
 
+	/** 火敌人=必须侧移；雷电敌人请绑到 bMustBlink。 */
 	UPROPERTY(EditAnywhere, Category = "CS|Blackboard")
 	FBlackboardKeySelector MustRelocateKey;
 
-	/** 轻击累计到这个次数就要求先换位。 */
+	/** 轻击累计到这个次数就要求先换位/换锚。 */
 	UPROPERTY(EditAnywhere, Category = "CS|Blackboard", meta = (ClampMin = "1"))
 	int32 BurstLimit = 3;
 

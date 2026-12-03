@@ -66,6 +66,30 @@
 
 ---
 
+# 一（附）、写代码前必须查 Skill（强制）
+
+**每次动手写/改 UE C++ 或蓝图相关逻辑之前**，必须先读取并对齐对应的项目 Skill，禁止凭记忆硬写、禁止边错边补丁。
+
+| 涉及内容 | 必读 Skill（`Source/Cube_Skill/.agents/skills/`） |
+| --- | --- |
+| 碰撞 / 扫掠 / Hit / Overlap / Ignore | `ue-physics-collision` |
+| Actor / Component 生命周期、生成 | `ue-actor-component-architecture` |
+| 投射物 / 移动组件 | 同时对照项目内已有可靠实现（如 `CS_CubeProjectile`） |
+| 动画 / Notify | `ue-animation-system` |
+| 输入 | `ue-input-system` |
+| Niagara | `ue-niagara-effects` |
+| UI | `ue-ui-umg-slate` |
+| AI / 行为树 | `ue-ai-navigation` |
+| 其他 | 按主题选对应 `ue-*` Skill；不确定就先 `ue-project-context` |
+
+要求：
+
+1. **先读 Skill，再写代码**（同一轮对话里用 Read 打开 Skill，不要口头声称已遵守）
+2. **优先复用本仓库已验证写法**，不要另起一套半吊子 Ignore / 生命周期
+3. 修 Bug 时同样适用：先查 Skill + 现有同类代码，再改
+
+---
+
 # 二、代码规范
 
 ## 类名前缀
@@ -215,6 +239,8 @@ feat(模块): 简短标题（中文）
 ```
 
 **验证标准**：输出中出现 `Result: Succeeded`
+
+**AI 禁止自行编译**：不要跑 `Build.bat`、不要触发 Live Coding / Ctrl+Alt+F11；改完代码后提醒用户自行编译即可。
 
 ## RiderLink
 

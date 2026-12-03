@@ -11,6 +11,7 @@
 #include "GAS/Abilities/CS_AbilitySystemComponent.h"
 #include "GAS/Abilities/CS_HitReact.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "NiagaraComponent.h"
 
 
 ACS_EnemyCharacter::ACS_EnemyCharacter()
