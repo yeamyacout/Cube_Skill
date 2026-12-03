@@ -72,9 +72,12 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningAnchor", meta = (Units = "cm"))
 	FVector StandLocationOffset = FVector(0.f, 0.f, 0.f);
 
-	/** 标记网格均匀缩放。 */
+	/**
+	 * AnchorMesh 相对缩放（XYZ 各自可调，不再写死 Z=XY*2）。
+	 * 改大小请调这个；OnConstruction / BeginPlay 会套到 Mesh 上。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningAnchor|Visual", meta = (ClampMin = "0.01"))
-	float MeshUniformScale = 0.35f;
+	FVector MeshScale = FVector(0.35f, 0.35f, 0.7f);
 
 	/** 运行时是否隐藏 Mesh（只留 Niagara 时用）。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningAnchor|Visual")

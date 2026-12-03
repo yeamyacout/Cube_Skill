@@ -152,6 +152,30 @@ EBTNodeResult::Type UCS_BTTask_ChooseMoveGoal::ExecuteTask(UBehaviorTreeComponen
 		break;
 	}
 
+	case ECS_EliteMoveGoal::Orbit:
+	{
+		// 径向贴到理想圈上，再沿切线偏一段，形成「围着半径走」。
+		FCS_ChooseMoveGoalMemory* Memory = CastInstanceNodeMemory<FCS_ChooseMoveGoalMemory>(NodeMemory);
+		if (FMath::IsNearlyZero(Memory->OrbitSideSign))
+		{
+			Memory->OrbitSideSign = FMath::RandBool() ? 1.f : -1.f;
+		}
+
+		const FVector RingPoint = TargetLocation + Away * OrbitRadius;
+		const FVector Tangent = FVector::CrossProduct(FVector::UpVector, Away).GetSafeNormal2D() * Memory->OrbitSideSign;
+		Destination = RingPoint + Tangent * OrbitSideStep;
+		if (!ProjectToNavMesh(Pawn, Destination))
+		{
+			// 切线侧投不上 NavMesh 时退回纯径向点，避免整支失败停转。
+			Destination = RingPoint;
+			if (!ProjectToNavMesh(Pawn, Destination))
+			{
+				return EBTNodeResult::Failed;
+			}
+		}
+		break;
+	}
+
 	default:
 		return EBTNodeResult::Failed;
 	}

@@ -1,4 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 
 #include "Characters/CS_PlayerCharacter.h"
@@ -16,7 +16,9 @@
 
 ACS_PlayerCharacter::ACS_PlayerCharacter()
 {
-	PrimaryActorTick.bCanEverTick = false;
+	// 仅在毒气渐恢时开 Tick，平时关掉。
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = false;
 	
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.f);
 	
@@ -66,6 +68,44 @@ void ACS_PlayerCharacter::BeginPlay()
 	// 显示部件优先用蓝图里指定的；没指定就自动找（见 ResolveDisplayTarget）
 	ResolveDisplayTarget();
 	ApplyDisplayRotation();
+
+	if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		NatureGasBaseWalkSpeed = MoveComp->MaxWalkSpeed;
+	}
+}
+
+void ACS_PlayerCharacter::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	if (!bNatureGasRecovering)
+	{
+		return;
+	}
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp || NatureGasRecoveryDuration <= KINDA_SMALL_NUMBER)
+	{
+		StopNatureGasRecovery();
+		if (MoveComp)
+		{
+			MoveComp->MaxWalkSpeed = NatureGasBaseWalkSpeed;
+		}
+		UpdateActorTickForNatureGas();
+		return;
+	}
+
+	NatureGasRecoveryElapsed += DeltaSeconds;
+	const float Alpha = FMath::Clamp(NatureGasRecoveryElapsed / NatureGasRecoveryDuration, 0.f, 1.f);
+	MoveComp->MaxWalkSpeed = FMath::Lerp(NatureGasRecoveryStartSpeed, NatureGasBaseWalkSpeed, Alpha);
+
+	if (Alpha >= 1.f)
+	{
+		StopNatureGasRecovery();
+		MoveComp->MaxWalkSpeed = NatureGasBaseWalkSpeed;
+		UpdateActorTickForNatureGas();
+	}
 }
 
 void ACS_PlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -73,9 +113,168 @@ void ACS_PlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearTimer(DisplayTimerHandle);
+		World->GetTimerManager().ClearTimer(NatureRootTimerHandle);
+	}
+
+	if (bIsNatureRooted)
+	{
+		ClearNatureRoot();
+	}
+
+	StopNatureGasRecovery();
+	NatureGasSlowOverlapCount = 0;
+	NatureGasActiveSlowRatio = 0.f;
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->MaxWalkSpeed = NatureGasBaseWalkSpeed;
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+bool ACS_PlayerCharacter::ApplyNatureRoot(float Duration)
+{
+	if (bIsNatureRooted || Duration <= 0.f)
+	{
+		return false;
+	}
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp)
+	{
+		return false;
+	}
+
+	bIsNatureRooted = true;
+	SavedMovementMode = static_cast<uint8>(MoveComp->MovementMode);
+	MoveComp->StopMovementImmediately();
+	MoveComp->DisableMovement();
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(NatureRootTimerHandle);
+		// 区 Actor 也会在结束时 Clear；这里做超时兜底，防止区被异常销毁后玩家永久锁住。
+		World->GetTimerManager().SetTimer(
+			NatureRootTimerHandle,
+			this,
+			&ACS_PlayerCharacter::ClearNatureRoot,
+			Duration + 0.05f,
+			false);
+	}
+
+	return true;
+}
+
+void ACS_PlayerCharacter::ClearNatureRoot()
+{
+	if (!bIsNatureRooted)
+	{
+		return;
+	}
+
+	bIsNatureRooted = false;
+
+	if (UWorld* World = GetWorld())
+	{
+		World->GetTimerManager().ClearTimer(NatureRootTimerHandle);
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->SetMovementMode(static_cast<EMovementMode>(SavedMovementMode));
+	}
+}
+
+void ACS_PlayerCharacter::ForceNatureRootHold()
+{
+	if (!bIsNatureRooted)
+	{
+		return;
+	}
+
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->Velocity = FVector::ZeroVector;
+		if (MoveComp->MovementMode != MOVE_None)
+		{
+			MoveComp->DisableMovement();
+		}
+	}
+}
+
+void ACS_PlayerCharacter::EnterNatureGasSlow(float Ratio)
+{
+	StopNatureGasRecovery();
+
+	const float ClampedRatio = FMath::Clamp(Ratio, 0.f, 1.f);
+	++NatureGasSlowOverlapCount;
+
+	// 多块毒区只保留更强减速，避免叠乘。
+	if (NatureGasSlowOverlapCount == 1 || ClampedRatio > NatureGasActiveSlowRatio)
+	{
+		NatureGasActiveSlowRatio = ClampedRatio;
+		ApplyNatureGasWalkSpeed(NatureGasActiveSlowRatio);
+	}
+
+	UpdateActorTickForNatureGas();
+}
+
+void ACS_PlayerCharacter::ExitNatureGasSlow(float RecoverySeconds)
+{
+	if (NatureGasSlowOverlapCount <= 0)
+	{
+		return;
+	}
+
+	--NatureGasSlowOverlapCount;
+	if (NatureGasSlowOverlapCount > 0)
+	{
+		return;
+	}
+
+	NatureGasActiveSlowRatio = 0.f;
+
+	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
+	if (!MoveComp)
+	{
+		return;
+	}
+
+	if (RecoverySeconds <= KINDA_SMALL_NUMBER)
+	{
+		StopNatureGasRecovery();
+		MoveComp->MaxWalkSpeed = NatureGasBaseWalkSpeed;
+		UpdateActorTickForNatureGas();
+		return;
+	}
+
+	bNatureGasRecovering = true;
+	NatureGasRecoveryElapsed = 0.f;
+	NatureGasRecoveryDuration = RecoverySeconds;
+	NatureGasRecoveryStartSpeed = MoveComp->MaxWalkSpeed;
+	UpdateActorTickForNatureGas();
+}
+
+void ACS_PlayerCharacter::StopNatureGasRecovery()
+{
+	bNatureGasRecovering = false;
+	NatureGasRecoveryElapsed = 0.f;
+	NatureGasRecoveryDuration = 0.f;
+	NatureGasRecoveryStartSpeed = 0.f;
+}
+
+void ACS_PlayerCharacter::ApplyNatureGasWalkSpeed(float Ratio)
+{
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		// 与敌人 ApplySlowEffect 同一约定：Ratio 0.5 → 半速。
+		MoveComp->MaxWalkSpeed = NatureGasBaseWalkSpeed * (1.f - FMath::Clamp(Ratio, 0.f, 1.f));
+	}
+}
+
+void ACS_PlayerCharacter::UpdateActorTickForNatureGas()
+{
+	SetActorTickEnabled(bNatureGasRecovering);
 }
 
 void ACS_PlayerCharacter::HandleFlipStarted()

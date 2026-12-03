@@ -11,6 +11,7 @@
 class UStaticMeshComponent;
 class USphereComponent;
 class UProjectileMovementComponent;
+class UNiagaraComponent;
 class ACS_EnemyCharacter;
 
 /** 状态变化事件 */
@@ -65,6 +66,17 @@ public:
 	/** 立即命中敌人（近距离发射时绕过物理碰撞直接生效） */
 	UFUNCTION(BlueprintCallable, Category = "CS|Projectile")
 	void HitEnemyImmediately(ACS_EnemyCharacter* Enemy, const FVector& Direction);
+
+	/**
+	 * 延时后自动销毁一个特效组件（世界作定时器 owner）
+	 *
+	 * 必须用世界当 owner：方块回收后会立刻 Destroy()，
+	 * 以方块为 owner 的定时器会一起失效，特效就永远留在场景里。
+	 *
+	 * 自然/雷电方块原先各写了一份匿名命名空间版本，
+	 * unity build 把它们拼进同一编译单元时会撞成 C2084，所以收敛到基类这一处。
+	 */
+	static void ScheduleDestroyNiagara(UWorld* World, UNiagaraComponent* Comp, float Delay);
 
 	/** 开始回收 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Projectile")

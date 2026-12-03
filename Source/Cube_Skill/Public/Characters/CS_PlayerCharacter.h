@@ -1,4 +1,4 @@
-﻿// Fill out your copyright notice in the Description page of Project Settings.
+// Fill out your copyright notice in the Description page of Project Settings.
 
 #pragma once
 
@@ -24,6 +24,7 @@ public:
 protected:
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void Tick(float DeltaSeconds) override;
 
 	/** 翻转被触发时启动显示刷新（绑定在组件的 OnOrientationChanged 上） */
 	UFUNCTION()
@@ -39,6 +40,30 @@ protected:
 	void ResolveDisplayTarget();
 
 public:
+	/** 自然扎根：禁移动/输入侧在控制器检查；返回 false 表示已在定身中。 */
+	UFUNCTION(BlueprintCallable, Category = "CS|NatureRoot")
+	bool ApplyNatureRoot(float Duration);
+
+	UFUNCTION(BlueprintCallable, Category = "CS|NatureRoot")
+	void ClearNatureRoot();
+
+	UFUNCTION(BlueprintPure, Category = "CS|NatureRoot")
+	bool IsNatureRooted() const { return bIsNatureRooted; }
+
+	/** 定身期间由扎根区每帧调用：清速度，防止击退把人推走。 */
+	void ForceNatureRootHold();
+
+	/**
+	 * 进入毒气减速。Ratio 与敌人一致：0.5 = 速度减半。
+	 * 多块毒区用引用计数；更强减速会覆盖当前倍率。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|NatureGas")
+	void EnterNatureGasSlow(float Ratio);
+
+	/** 离开一块毒区；引用归零后按 RecoverySeconds 渐变回原速。 */
+	UFUNCTION(BlueprintCallable, Category = "CS|NatureGas")
+	void ExitNatureGasSlow(float RecoverySeconds);
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Health")
 	TObjectPtr<UCS_HealthComponent> HealthComponent;
 
@@ -69,5 +94,20 @@ private:
 	/** 显示刷新用的定时器；动画结束即清空 */
 	FTimerHandle DisplayTimerHandle;
 
-	
+	bool bIsNatureRooted = false;
+	uint8 SavedMovementMode = 0;
+	FTimerHandle NatureRootTimerHandle;
+
+	/** BeginPlay 记下的走路全速，毒气减速以此为基准，避免叠乘。 */
+	float NatureGasBaseWalkSpeed = 500.f;
+	int32 NatureGasSlowOverlapCount = 0;
+	float NatureGasActiveSlowRatio = 0.f;
+	bool bNatureGasRecovering = false;
+	float NatureGasRecoveryElapsed = 0.f;
+	float NatureGasRecoveryDuration = 0.f;
+	float NatureGasRecoveryStartSpeed = 0.f;
+
+	void StopNatureGasRecovery();
+	void ApplyNatureGasWalkSpeed(float Ratio);
+	void UpdateActorTickForNatureGas();
 };
