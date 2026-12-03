@@ -38,7 +38,10 @@ ACS_FireWallActor::ACS_FireWallActor()
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> WallFinder(TEXT("/Game/FireEnemy/NS_FireWall.NS_FireWall"));
 	if (WallFinder.Succeeded())
 	{
-		WallFX->SetAsset(WallFinder.Object);
+		// 只写属性（蓝图默认值面板的入口），组件在 BeginPlay 统一套用，
+		// 这样蓝图改属性不会被构造函数里的硬编码值顶掉。
+		WallFXAsset = WallFinder.Object;
+		WallFX->SetAsset(WallFXAsset);
 	}
 
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> ExplosionFinder(TEXT("/Game/FireEnemy/NS_FireWall_Explosion.NS_FireWall_Explosion"));
@@ -73,6 +76,24 @@ void ACS_FireWallActor::BeginPlay()
 
 	DamageBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_FireWallActor::OnDamageBoxBeginOverlap);
 	DamageBox->OnComponentEndOverlap.AddDynamic(this, &ACS_FireWallActor::OnDamageBoxEndOverlap);
+
+	// 资产属性是唯一入口：先套属性，属性为空再按路径兜底。
+	// 兜底保留是为了「蓝图没配也不会光秃秃」，但清空属性无法关闭特效。
+	if (!WallFXAsset && !WallFX->GetAsset())
+	{
+		WallFXAsset = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/FireEnemy/NS_FireWall.NS_FireWall"));
+	}
+
+	if (WallFXAsset)
+	{
+		WallFX->SetAsset(WallFXAsset);
+	}
+
+	// Cascade 槽没有默认资产：属性为空时保留组件上已填的 Template。
+	if (WallCascadeFXAsset)
+	{
+		WallCascadeFX->SetTemplate(WallCascadeFXAsset);
+	}
 
 	ActivateWallFX();
 }

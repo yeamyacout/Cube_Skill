@@ -8,6 +8,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "Components/CS_HealthComponent.h"
+#include "Components/CS_ElementComponent.h"
 #include "GAS/Abilities/CS_AbilitySystemComponent.h"
 #include "GAS/Abilities/CS_HitReact.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -20,6 +21,9 @@ ACS_EnemyCharacter::ACS_EnemyCharacter()
 	PrimaryActorTick.bStartWithTickEnabled = true;
 	
 	HealthComponent = CreateDefaultSubobject<UCS_HealthComponent>(TEXT("HealthComponent"));
+
+	// 属性容器：火 / 自然 / 毒 / 减速 / 灼烧 / 导电都在这里维护
+	ElementComponent = CreateDefaultSubobject<UCS_ElementComponent>(TEXT("ElementComponent"));
 
 	CS_AbilitySystemComponent = CreateDefaultSubobject<UCS_AbilitySystemComponent>("CS_AbilitySystemComponent");
 	//设置是否可以复制
@@ -211,6 +215,12 @@ void ACS_EnemyCharacter::EndKnockback()
 		return;
 	}
 
+	// 僵直还在时同样不要恢复：谁最后结束，谁负责把 AI / 输入恢复
+	if (bIsStunned)
+	{
+		return;
+	}
+
 	// 恢复 AI 的移动输入
 	if (AController* Ctrl = GetController())
 	{
@@ -254,28 +264,6 @@ void ACS_EnemyCharacter::SetKnockbackVelocityOverride(const FVector& NewVelocity
 void ACS_EnemyCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
-
-	// 自然标记倒计时：用每帧递减而不是定时器，
-	// 这样标记的失效天然与角色生命周期一致，角色销毁时不用额外清理。
-	if (NatureMarkRemaining > 0.f)
-	{
-		NatureMarkRemaining -= DeltaSeconds;
-		if (NatureMarkRemaining <= 0.f)
-		{
-			// 自然过期也要同步清掉特效，避免残留
-			ClearNatureMark();
-		}
-	}
-
-	// 减速倒计时：到点自动恢复原速
-	if (bIsSlowed)
-	{
-		SlowRemaining -= DeltaSeconds;
-		if (SlowRemaining <= 0.f)
-		{
-			ClearSlowEffect();
-		}
-	}
 
 	// ============================================================
 	//  被推动：每帧强制速度（在 Super::Tick 之后压，覆盖 CalcVelocity 的结果）
@@ -397,119 +385,71 @@ void ACS_EnemyCharacter::Tick(float DeltaSeconds)
 }
 
 
-// ==================== 自然标记 ====================
-
-void ACS_EnemyCharacter::ApplyNatureMark(float Duration)
-{
-	if (Duration <= 0.f)
-	{
-		return;
-	}
-
-	// 取较大值而不是直接覆盖：连续命中时不让标记时间缩短
-	NatureMarkRemaining = FMath::Max(NatureMarkRemaining, Duration);
-}
-
-
-bool ACS_EnemyCharacter::HasNatureMark() const
-{
-	return NatureMarkRemaining > 0.f;
-}
-
-
-void ACS_EnemyCharacter::ClearNatureMark()
-{
-	NatureMarkRemaining = 0.f;
-
-	// 状态与视觉必须同步：标记清除时把挂在身上的特效也一起销毁，
-	// 否则会出现"标记已经没了，但红橙色特效还在敌人身上飘"的错位。
-	if (UNiagaraComponent* FXComp = NatureMarkFXComp.Get())
-	{
-		FXComp->Deactivate();
-		FXComp->DestroyComponent();
-	}
-	NatureMarkFXComp = nullptr;
-}
-
-
-void ACS_EnemyCharacter::BindNatureMarkFX(UNiagaraComponent* InFX)
-{
-	NatureMarkFXComp = InFX;
-}
-
-
-// ==================== 僵直 ====================
-
 void ACS_EnemyCharacter::ApplyStun(float Duration)
 {
-	if (Duration <= 0.f)
+	(void)Duration; // 时长由 ElementComponent 的导电状态推进，这里只负责锁状态
+
+	bIsStunned = true;
+
+	// 击飞期间 AI / 输入已经被锁住，这里只记状态；
+	// 恢复交给最后结束的那个系统（见 EndKnockback / EndStun）。
+	if (bIsKnockedBack)
 	{
 		return;
 	}
 
-	// 复用击飞的锁定机制（暂停 AI + 关闭移动输入），但不给任何推力：
-	//   ② bRequireLandingToEnd = false —— 敌人始终贴地，要求落地会导致第一帧就解除
-	//   ③ 不调用 SetKnockbackVelocityOverride —— 没有推力，表现为"定住"而非"被打飞"
-	StartKnockback(Duration, /*bRequireLandingToEnd=*/false);
+	if (AAIController* AI = Cast<AAIController>(GetController()))
+	{
+		AI->StopMovement();
+		AI->ClearFocus(EAIFocusPriority::Gameplay);
+		AI->ClearFocus(EAIFocusPriority::Move);
+		AI->ClearFocus(EAIFocusPriority::LastFocusPriority);
 
-	// 明确停掉当前速度，避免惯性继续滑行，让"僵直"看起来是原地定住
+		if (UBrainComponent* Brain = AI->GetBrainComponent())
+		{
+			Brain->StopLogic(TEXT("Stun"));
+		}
+	}
+
+	// 输入锁住后，行为树即使还在跑也发不出移动指令
+	if (AController* OwnerController = GetController())
+	{
+		OwnerController->SetIgnoreMoveInput(true);
+	}
+
+	// 僵直不干涉物理位移（击飞照常），只把当前移动停住
 	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
-		MoveComp->Velocity = FVector::ZeroVector;
+		MoveComp->StopMovementImmediately();
 	}
 }
 
 
-// ==================== 减速 ====================
-
-void ACS_EnemyCharacter::ApplySlowEffect(float Ratio, float Duration)
+void ACS_EnemyCharacter::EndStun()
 {
-	if (Duration <= 0.f)
+	bIsStunned = false;
+
+	// 击飞接管期间不要抢着恢复，等 EndKnockback 按标志位决定
+	if (bIsKnockedBack)
 	{
 		return;
 	}
 
-	UCharacterMovementComponent* MoveComp = GetCharacterMovement();
-	if (!MoveComp)
+	if (HealthComponent && HealthComponent->IsDead())
 	{
 		return;
 	}
 
-	const float ClampedRatio = FMath::Clamp(Ratio, 0.f, 1.f);
-
-	// 已在减速中：只刷新计时，绝不再乘一次。
-	// 这是旧实现最核心的 bug —— 每次施加都读当前（已减速的）速度再乘倍率，
-	// 敌人站在雾里被每 0.5 秒刷新一次，速度会 100→50→25→12.5 掉到接近静止。
-	if (bIsSlowed)
+	if (AController* OwnerController = GetController())
 	{
-		SlowRemaining = FMath::Max(SlowRemaining, Duration);
-		return;
+		OwnerController->SetIgnoreMoveInput(false);
 	}
 
-	// 首次减速：记录真实的原始速度
-	SlowOriginalSpeed = MoveComp->MaxWalkSpeed;
-	MoveComp->MaxWalkSpeed = SlowOriginalSpeed * (1.f - ClampedRatio);
-
-	bIsSlowed = true;
-	SlowRemaining = Duration;
-}
-
-
-void ACS_EnemyCharacter::ClearSlowEffect()
-{
-	if (!bIsSlowed)
+	if (AAIController* AI = Cast<AAIController>(GetController()))
 	{
-		return;
+		if (UBrainComponent* Brain = AI->GetBrainComponent())
+		{
+			Brain->RestartLogic();
+		}
 	}
-
-	bIsSlowed = false;
-	SlowRemaining = 0.f;
-
-	// 恢复被本类改过的原始速度
-	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
-	{
-		MoveComp->MaxWalkSpeed = SlowOriginalSpeed;
-	}
-
-	SlowOriginalSpeed = 0.f;
 }

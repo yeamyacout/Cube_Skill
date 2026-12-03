@@ -133,6 +133,17 @@ void ACS_FirePillarActor::BeginPlay()
 	DamageBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxBeginOverlap);
 	DamageBox->OnComponentEndOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxEndOverlap);
 
+	// 资产属性是唯一入口：为空时保留组件上已填的旧配置，不覆盖。
+	if (PillarCascadeFXAsset)
+	{
+		PillarCascadeFX->SetTemplate(PillarCascadeFXAsset);
+	}
+
+	if (PillarFXAsset)
+	{
+		PillarFX->SetAsset(PillarFXAsset);
+	}
+
 	ActivatePillarFX();
 }
 

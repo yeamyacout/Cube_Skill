@@ -17,8 +17,9 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FCSOnFlameTongueHit, ACS_EnemyCha
 /**
  * 火舌参数
  *
- * 单条火舌的完整配置。火焰方块生成两条时共用同一份。
- * 所有数值都暴露到蓝图，由你按手感调，不在代码里写死。
+ * 单条火舌的完整配置。
+ * 挂载在方块上的火舌用 BP_FireTougue 里自己的这份；
+ * 只有 Spawn 兜底的火舌才由火焰方块把 FlameSettings 传进来。
  */
 USTRUCT(BlueprintType)
 struct FCSFlameTongueSettings
@@ -36,6 +37,10 @@ struct FCSFlameTongueSettings
 	/** 是否也伤害玩家（默认只打敌人） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue")
 	bool bDamagePlayer = false;
+
+	/** 是否把判定胶囊画成调试线（仅开发版可见，正式包不会画） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue|Debug")
+	bool bShowDebugCapsule = true;
 };
 
 /**
@@ -82,6 +87,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|FlameTongue")
 	void StartFlame();
 
+	/**
+	 * 是否由火舌自己结算伤害
+	 *
+	 * 火焰方块关闭它：火舌只广播命中，伤害由方块统一管线结算。
+	 * 独立使用的火舌（陷阱 / 武器）保持默认 true 即可。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|FlameTongue")
+	void SetApplyDamageDirectly(bool bEnabled) { bApplyDamageDirectly = bEnabled; }
+
 	/** 停止喷火（保留 Actor，等生成方决定何时销毁） */
 	UFUNCTION(BlueprintCallable, Category = "CS|FlameTongue")
 	void StopFlame();
@@ -103,6 +117,9 @@ protected:
 	UFUNCTION()
 	void DamageTick();
 
+	/** 绘制判定胶囊的调试线（仅开发版） */
+	void DrawDebugCapsuleIfNeeded() const;
+
 	/** 收集胶囊范围内的目标（敌人；开启 bDamagePlayer 时也包含玩家） */
 	void CollectTargets(TSet<AActor*>& OutTargets) const;
 
@@ -112,7 +129,7 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|FlameTongue|Components")
 	TObjectPtr<UCapsuleComponent> Capsule;
 
-	UPROPERTY()
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue")
 	FCSFlameTongueSettings Settings;
 
 	/** 生成者（方块 / 武器 / 陷阱） */
@@ -129,6 +146,9 @@ protected:
 
 	/** 是否正在喷火 */
 	bool bActive = false;
+
+	/** 是否自己 TakeDamage；关闭时只广播 OnFlameHit */
+	bool bApplyDamageDirectly = true;
 
 	FTimerHandle DamageTimerHandle;
 };

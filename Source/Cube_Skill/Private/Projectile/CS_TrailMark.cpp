@@ -114,6 +114,10 @@ bool ACS_TrailMark::OnCubeOverlap_Implementation(ACS_CubeProjectile* Cube, FGame
 
 void ACS_TrailMark::ExecuteTrailEffect(FGameplayTag CubeTag, float InEffectLifetime)
 {
+	// 触发只换表现，不动寿命：路径按各自出生时间到期。
+	// 参数保留是为了兼容已有调用与蓝图。
+	(void)InEffectLifetime;
+
 	if (bTriggered)
 	{
 		return;
@@ -145,11 +149,6 @@ void ACS_TrailMark::ExecuteTrailEffect(FGameplayTag CubeTag, float InEffectLifet
 		// 标记为爆发型：这种特效需要周期性重播才能持续可见
 		bUsesBurstFX = true;
 		BurstReplayElapsed = 0.f;
-
-		// 寿命由 Group 统一指定，保证同一条轨迹上所有点同时消失。
-		// 之前用每个点自己的剩余寿命，会导致紫色"一节一节地消失"，
-		// 看起来不像整条路径被激活。
-		RemainingLifetime = FMath::Max(InEffectLifetime, 0.5f);
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[TrailMark] %s 被触发（Tag=%s），特效切换为紫色"),

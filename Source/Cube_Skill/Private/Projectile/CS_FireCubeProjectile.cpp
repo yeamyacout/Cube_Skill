@@ -7,6 +7,7 @@
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/ChildActorComponent.h"
 #include "Components/CS_CubeRotationComponent.h"
+#include "Components/SphereComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Controller.h"
 
@@ -21,6 +22,16 @@ ACS_FireCubeProjectile::ACS_FireCubeProjectile()
 	// 火焰方块不推敌、不进入模拟物理（FIRE_CUBE.md 的两个固定开关）
 	bEnablePhysicsOnImpact = false;
 	bEnableEnemyKnockback = false;
+
+	// 撞到任何物体（墙 / 道具 / 敌人身体）立刻收回；只认方块本体的碰撞，
+	// 火舌命中不触发收回。
+	bRecallOnAnyImpact = true;
+
+	// 碰撞必须开着，否则撞墙/撞敌人都不会有命中事件
+	bEnableCollisionDetection = true;
+
+	// 火焰的判定只由火舌负责：关掉基类检测，避免“飞过就挂火”
+	bEnableBaseEnemyDetection = false;
 }
 
 
@@ -29,6 +40,11 @@ void ACS_FireCubeProjectile::BeginPlay()
 	// 蓝图里可能残留旧默认值，运行时再强制一次，保证行为与文档一致
 	bEnablePhysicsOnImpact = false;
 	bEnableEnemyKnockback = false;
+	bEnableBaseEnemyDetection = false;
+
+	// 撞任何物体立刻收回：依赖本体碰撞，所以碰撞检测必须开
+	bEnableCollisionDetection = true;
+	bRecallOnAnyImpact = true;
 
 	// 需求：飞回来的时候也要喷火；火舌会一直喷到收回时 StopFlame。
 	bSprayWhileReturning = true;
@@ -45,6 +61,12 @@ void ACS_FireCubeProjectile::BeginPlay()
 	OnStateChanged.AddDynamic(this, &ACS_FireCubeProjectile::HandleStateChanged);
 
 	AcquireFlameTongues();
+
+	UE_LOG(LogCS_Fire, Log,
+		TEXT("[火焰] BeginPlay：碰撞=%d 任何碰撞即回收=%d 碰撞组件状态=%d"),
+		bEnableCollisionDetection ? 1 : 0,
+		bRecallOnAnyImpact ? 1 : 0,
+		CollisionComponent ? (int32)CollisionComponent->GetCollisionEnabled() : -1);
 }
 
 
@@ -127,18 +149,11 @@ void ACS_FireCubeProjectile::SetFireAxisOverride(const FVector& InAxis)
 
 void ACS_FireCubeProjectile::ApplyFlipRotation()
 {
-	// 发射方块的朝向必须以玩家为基准，并且和手上显示的方块对应：
-	// 显示方块的世界朝向 = 它的父级（角色 / 相机 / Pivot）× DisplayQuat。
-	// 直接取显示组件的世界朝向，既包含玩家基准，也包含当前翻转结果；
-	// GetDisplayQuat() 只是相对父级的偏移，单独用会丢掉玩家/相机那一层。
+	// 和自然方块 ApplyHandCubeRotation 保持同一套逻辑：
+	// 保留发射时由相机/玩家决定的世界朝向，再叠加手上方块的翻转。
+	// 这样既不会丢掉“玩家基准”，又能让面朝方向和显示方块对应。
 	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(GetOwner()))
 	{
-		if (IsValid(Player->CubeDisplayMesh))
-		{
-			SetActorRotation(Player->CubeDisplayMesh->GetComponentQuat());
-			return;
-		}
-
 		UCS_CubeRotationComponent* Rotation = Player->CubeRotation;
 		if (!Rotation)
 		{
@@ -147,7 +162,8 @@ void ACS_FireCubeProjectile::ApplyFlipRotation()
 
 		if (Rotation)
 		{
-			SetActorRotation(Rotation->GetDisplayQuat().Rotator());
+			const FQuat NewRotation = GetActorQuat() * Rotation->GetDisplayQuat().GetNormalized();
+			SetActorRotation(NewRotation, ETeleportType::TeleportPhysics);
 		}
 	}
 }
@@ -291,6 +307,10 @@ void ACS_FireCubeProjectile::SetupFlameTongue(ACS_FlameTongue* Tongue, const FVe
 	// 挂载的火舌 bApplyDirection=false：只初始化参数，不覆盖 BP 朝向；
 	// 位置也不动，整个方块旋转时它们跟着转。
 	Tongue->InitFlameTongue(this, GetInstigatorController(), Direction, FlameSettings, bApplyDirection);
+
+	// 伤害交给方块统一管线条结算，火舌只负责检测与广播
+	Tongue->SetApplyDamageDirectly(false);
+
 	Tongue->OnFlameHit.AddDynamic(this, &ACS_FireCubeProjectile::HandleFlameHit);
 	Tongue->StartFlame();
 }
@@ -298,6 +318,8 @@ void ACS_FireCubeProjectile::SetupFlameTongue(ACS_FlameTongue* Tongue, const FVe
 
 void ACS_FireCubeProjectile::HandleStateChanged()
 {
+	UE_LOG(LogCS_Fire, Log, TEXT("[火焰] 状态 → %d"), (int32)State);
+
 	if (State == ECSProjectileState::Recalled)
 	{
 		StopRecallHideCheck();
@@ -403,17 +425,9 @@ void ACS_FireCubeProjectile::HandleFlameHit(ACS_EnemyCharacter* Enemy, bool bFir
 
 	OnFireHit.Broadcast(Enemy, bFirstHit, Damage);
 	OnEmberAttached.Broadcast(Enemy, bFirstHit);
-	ApplyFireAttribute(Enemy, bFirstHit);
-}
 
-
-void ACS_FireCubeProjectile::ApplyFireAttribute(ACS_EnemyCharacter* Enemy, bool bFirstHit)
-{
-	// TODO(属性系统): 属性系统就绪后，这里替换为真正的 ApplyElement / 刷新调用。
-	UE_LOG(LogCS_Fire, Log,
-		TEXT("[火焰] 命中 %s，首次=%s（属性系统未接入，仅日志）"),
-		*GetNameSafe(Enemy),
-		bFirstHit ? TEXT("是") : TEXT("否"));
+	// 火舌只上报，真正结算走统一管线（玩家归因 + 属性挂载）
+	ApplyElementalDamage(MakeElementHit(Enemy, Damage, CSElementTags::Fire()));
 }
 
 
