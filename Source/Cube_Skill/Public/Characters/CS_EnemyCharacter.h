@@ -8,6 +8,7 @@
 
 class UCS_AbilitySystemComponent;
 class UCS_HealthComponent;
+class UCS_ElementComponent;
 class UAbilitySystemComponent;
 class UGameplayAbility;
 
@@ -25,6 +26,10 @@ public:
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Health")
 	TObjectPtr<UCS_HealthComponent> HealthComponent;
+
+	/** 属性容器：火 / 自然、毒、减速、灼烧、导电都挂在这里 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Element")
+	TObjectPtr<UCS_ElementComponent> ElementComponent;
 
 	/**
 	 * 开始"被击飞"状态
@@ -47,6 +52,22 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Combat")
 	bool IsBeingKnockedBack() const { return bIsKnockedBack; }
 
+	/**
+	 * 进入僵直（导电）
+	 *
+	 * 只锁 AI / 移动输入 / 当前移动，不改物理速度；
+	 * 与击飞互不矛盾：两者各自计时，最后结束的那个负责恢复。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
+	void ApplyStun(float Duration);
+
+	/** 结束僵直；若仍在击飞中则把恢复交给击飞结束 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
+	void EndStun();
+
+	UFUNCTION(BlueprintPure, Category = "CS|Combat")
+	bool IsStunned() const { return bIsStunned; }
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Landed(const FHitResult& Hit) override;
@@ -65,6 +86,9 @@ private:
 
 	/** 是否处于被击飞状态 */
 	bool bIsKnockedBack = false;
+
+	/** 是否处于僵直状态（导电） */
+	bool bIsStunned = false;
 
 	/**
 	 * 是否需要"落地"才解除锁定

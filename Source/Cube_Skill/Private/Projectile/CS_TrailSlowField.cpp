@@ -4,10 +4,10 @@
 #include "Projectile/CS_TrailSlowField.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Components/CS_ElementComponent.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
-#include "GameFramework/CharacterMovementComponent.h"
-#include "TimerManager.h"
+#include "GameFramework/Pawn.h"
 
 ACS_TrailSlowField::ACS_TrailSlowField()
 {
@@ -66,9 +66,6 @@ void ACS_TrailSlowField::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
-	// 已减速敌人的恢复计时（每帧推进，保证离开雾后按 SlowDuration 准时恢复）
-	UpdateSlowedEnemies(DeltaSeconds);
-
 	RemainingLifetime -= DeltaSeconds;
 	if (RemainingLifetime <= 0.f)
 	{
@@ -103,7 +100,7 @@ void ACS_TrailSlowField::ApplySlowToEnemiesInField()
 	TArray<FOverlapResult> Overlaps;
 
 	// 同一敌人可能同时落在多团雾的重叠区，必须先去重，
-	// 否则会对它重复施加多次减速（速度被反复乘算，几乎原地不动）。
+	// 否则会对它重复施加多次减速。
 	TSet<ACS_EnemyCharacter*> UniqueEnemies;
 
 	for (const FVector& Point : Points)
@@ -126,69 +123,22 @@ void ACS_TrailSlowField::ApplySlowToEnemiesInField()
 		}
 	}
 
+	AActor* SourceActor = IgnoredActor.Get();
+	APawn* SourcePawn = Cast<APawn>(SourceActor);
+	AController* SourceController = SourcePawn ? SourcePawn->GetController() : nullptr;
+
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
-		UCharacterMovementComponent* MoveComp = Enemy ? Enemy->GetCharacterMovement() : nullptr;
-		if (!MoveComp || SlowDuration <= 0.f)
+		if (!Enemy || SlowDuration <= 0.f)
 		{
 			continue;
 		}
 
-		// 关键：用字段记录"这个敌人是否已被本减速场减速过"，
-		// 而不是靠比较速度值反推。
-		// 原因：MarWalkSpeed 可能被玩家/其它系统同时修改，靠比值猜测会误判，
-		// 导致把已经减速的值当成原始值，恢复时永远回不到正常速度。
-		FEnemySlowState* Existing = SlowedEnemies.Find(Enemy);
-		if (Existing)
+		// 减速由属性组件统一维护：重复命中只刷新时长，
+		// 多来源不会再互相覆盖 MaxWalkSpeed。
+		if (UCS_ElementComponent* Comp = Enemy->FindComponentByClass<UCS_ElementComponent>())
 		{
-			// 已经被本场减速：不再重复乘算，只把恢复时间往后推
-			Existing->RemainingTime = SlowDuration;
-			continue;
+			Comp->ApplyStatus(CSElementTags::Slow(), SourceActor, SourceController, true);
 		}
-
-		FEnemySlowState& State = SlowedEnemies.Add(Enemy);
-		State.OriginalSpeed = MoveComp->MaxWalkSpeed;
-		State.SlowedSpeed = State.OriginalSpeed * (1.f - SlowRatio);
-		State.MoveComp = MoveComp;
-		State.RemainingTime = SlowDuration;
-
-		MoveComp->MaxWalkSpeed = State.SlowedSpeed;
-	}
-}
-
-
-void ACS_TrailSlowField::UpdateSlowedEnemies(float DeltaSeconds)
-{
-	UWorld* World = GetWorld();
-
-	for (auto It = SlowedEnemies.CreateIterator(); It; ++It)
-	{
-		ACS_EnemyCharacter* Enemy = It.Key().Get();
-		FEnemySlowState& State = It.Value();
-
-		if (!Enemy)
-		{
-			// 敌人已销毁，直接丢弃记录（不需要恢复速度）
-			It.RemoveCurrent();
-			continue;
-		}
-
-		State.RemainingTime -= DeltaSeconds;
-		if (State.RemainingTime > 0.f)
-		{
-			continue;
-		}
-
-		// 到期恢复：只有当前值仍是本次设置的减速值才还原，
-		// 避免覆盖掉期间其它系统施加的加速/减速效果。
-		if (UCharacterMovementComponent* MC = State.MoveComp.Get())
-		{
-			if (FMath::IsNearlyEqual(MC->MaxWalkSpeed, State.SlowedSpeed, 1.f))
-			{
-				MC->MaxWalkSpeed = State.OriginalSpeed;
-			}
-		}
-
-		It.RemoveCurrent();
 	}
 }

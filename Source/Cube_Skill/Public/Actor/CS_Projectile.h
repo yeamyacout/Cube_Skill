@@ -26,7 +26,7 @@ public:
 	float Damage{20.f};
 
 	/** 命中时在原地播放。投射物马上销毁，特效不能挂在它身上，否则粒子会一起消失。 */
-	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "CS|Projectile")
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|Projectile")
 	TObjectPtr<UParticleSystem> ExplosionEffect;
 	
 protected:

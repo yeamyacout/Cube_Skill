@@ -2,7 +2,7 @@
 
 > **范围**：火焰方块本体 + 可复用的单侧火舌 Actor。
 > **不包含**：联动效果（火+雷=爆炸、火+自然=灼烧）、玩家侧属性效果、火焰 / 火星特效、UI。
-> **状态**：已落地（2026-11-24），编译通过；属性系统与联动仍未接入。
+> **状态**：火焰方块本体已落地（2026-11-24）；属性系统与联动已接入（2026-12-01，见 `ELEMENT.md`），编译通过。
 
 ---
 
@@ -15,9 +15,9 @@
 | 面组 | 一对相对面（上下 / 左右 / 前后）；同一组两面完全相同 |
 | 火焰轴 | 火焰面组当前的世界轴向，决定两条火舌的喷射方向 |
 | 火舌 | `ACS_FlameTongue`，一条单侧火焰判定体（一个 Actor） |
-| 火焰属性 | 挂在 Actor 上的临时标记，由属性系统维护（当前未接入） |
+| 火焰属性 | 挂在敌人身上的临时标记，由 `UCS_ElementComponent` 维护（见 `ELEMENT.md`） |
 | 火星 | 火焰属性在敌人身上的表现挂点，不带玩法 |
-| 联动 | 两种属性同时存在时触发的效果（爆炸 / 灼烧 / 导电），当前不处理 |
+| 联动 | 新元素命中已有元素时触发的效果（爆炸 / 灼烧 / 导电），规则见 `ELEMENT.md` |
 
 ---
 
@@ -35,26 +35,24 @@
 
 - 火焰方块固定占用「上下」面组，沿该面组当前轴的双侧各生成一条火舌；
 - 火舌按 `DamageInterval` 检测，范围内敌人结算火焰伤害；敌人只需要进入范围；
-- 命中后广播「火焰属性 / 火星」事件，并打 `LogCS_Fire` 日志；
+- 命中后广播「火焰属性 / 火星」事件；属性挂载由统一管线负责（见 `ELEMENT.md`）；
 - 方块本体不推敌、不进入模拟物理（两个开关固定关闭）；
 - 命中 / 收回完全沿用基类，火焰侧不覆写。
 
 未实现：
 
-- 火焰属性的存储、刷新、移除（属性系统未定）；
-- 灼烧 DOT、爆炸、连锁、导电、中毒、减速等联动；
-- 玩家侧属性效果；
+- 玩家侧属性效果（本期不做）；
 - 火舌 / 火星特效（由 `BP_FlameTongue` 与表现层负责）。
 
 ### 1.3 职责边界
 
 | 模块 | 负责 | 不负责 |
 | --- | --- | --- |
-| 火焰方块 | 算轴、生成 / 销毁火舌、转发事件、关两个开关 | 属性存续、联动结算、命中收回（基类） |
+| 火焰方块 | 算轴、生成 / 销毁火舌、转发事件、关两个开关 + 基类检测 | 属性存续、联动结算、命中收回（基类） |
 | 火舌 Actor | 单条范围判定、按间隔伤害、`OnFlameHit` | 属性系统、视觉 |
 | 基类 | 飞行、碰撞、命中、收回 | 火焰判定 |
-| 属性系统 | 火焰属性 / 火星的存续与刷新（未接入） | 谁触发 |
-| 联动系统 | 火+雷 / 火+自然 / 雷+自然（未实现） | 属性挂载 |
+| 属性系统 | `UCS_ElementComponent`：属性 / 火星的存续与刷新（见 `ELEMENT.md`） | 谁触发 |
+| 联动系统 | 火+雷 / 火+自然 / 雷+自然（见 `ELEMENT.md`） | 属性挂载 |
 | 表现层 | 选中变色、火舌 / 火星 Niagara | 判定 |
 | UI | 方块与面组颜色 | 方向计算 |
 
@@ -109,12 +107,12 @@ FVector FireAxis = FireAxisOverride.IsNearlyZero()
 - 火焰方块在构造和 `BeginPlay` 里强制：
 
 ```cpp
-bEnablePhysicsOnImpact = false;   // 进入模拟物理
+bEnablePhysicsOnImpact = false;   // 撞后转物理（关闭）
 bEnableEnemyKnockback = false;    // 是否弹开敌人
 ```
 
-- **命中后的收回 / 穿透完全由基类决定**，火焰侧不覆写 `ProcessEnemyHit`、不调用 `StartRecall`；
-- 当前基类代码撞敌是穿透继续飞；如果基类侧以后改成「命中收回」，火焰侧无需改动。
+- **命中后的收回 / 穿透完全由基类决定**，火焰侧不覆写 `ProcessEnemyHit`、不调用 `StartRecall`（唯一例外是 `bRecallOnAnyImpact`）；
+- `bRecallOnAnyImpact = true`（火焰默认）：方块**本体**撞到任何物体（墙 / 道具 / 敌人身体）都立刻开始回收，跳过 `RecallDelayAfterHit`；火舌命中不触发收回；
 
 ### 3.3 火舌（已定：一个 Actor = 一条单侧火舌）
 
@@ -125,22 +123,23 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 - 每条火舌：
   - 本地 `+X` 为喷射方向，喷口在 Actor 原点；
   - 一个胶囊作几何体（`NoCollision`），每 `DamageInterval` 用 `OverlapMultiByObjectType(ECC_Pawn)` 查一次；
-  - 检测到的 `ACS_EnemyCharacter` 结算 `FlameDamage`，`DamageCauser = 火舌`；
+  - 检测到的 `ACS_EnemyCharacter` 上报 `FlameDamage`（`DamageCauser` 最终是玩家角色）；
   - 同一条火舌内，同一敌人每跳只结算一次（`TSet` 去重）。
 - 喷火时长 `Duration`（<= 0 表示一直喷到外部停）；方块进入 `Returning / Recalled` 时停止（`bSprayWhileReturning` 可放开），方块销毁时一并销毁。
 
 ### 3.4 伤害、属性与火星
 
-- **伤害归属**：方块本体不结算伤害；伤害由火舌结算，`DamageCauser` 是火舌 Actor，不是方块碰撞。
-- **伤害节奏**：每 `DamageInterval` 对范围内每个敌人结算一次 `FlameDamage`；间隔与伤害都可在蓝图里调。
+- **伤害归属**：方块本体不结算伤害；火舌只负责检测并上报，伤害由统一管线 `ApplyElementalDamage` 结算，`DamageCauser` 是**玩家角色**（见 `ELEMENT.md` 3.4）。
+- **伤害节奏**：每 `DamageInterval` 对范围内每个敌人上报一次 `FlameDamage`；间隔与伤害都可在蓝图里调。
 - **命中事件**：`OnFireHit(Enemy, bFirstHit, Damage)`；同一敌人第一次被本次投掷命中时 `bFirstHit = true`。
-- **属性 / 火星**：每次命中广播 `OnEmberAttached(Enemy, bFirstHit)`；表现层据此挂 / 刷新火星。属性系统就绪后，在 `ApplyFireAttribute` 里替换成真正的 `ApplyElement` 调用。
-- **日志**：`LogCS_Fire` 输出命中、首次标记、`AttributeDuration`，方便联调。
-- 属性系统不存在时：只打日志，伤害照常结算，不崩溃。
+- **属性 / 火星**：每次命中广播 `OnEmberAttached(Enemy, bFirstHit)`；属性由 `UCS_ElementComponent` 挂载 / 刷新，表现层按事件挂火星特效。
+- **日志**：`LogCS_Fire` 输出命中与首次标记，方便联调。
 
 ### 3.5 方块本体
 
-- 只改两个开关：`bEnablePhysicsOnImpact = false`、`bEnableEnemyKnockback = false`；
+- 构造函数里显式关闭：`bEnablePhysicsOnImpact = false`、`bEnableEnemyKnockback = false`；
+- 开启基类开关 `bRecallOnAnyImpact = true`：本体撞墙 / 道具 / 敌人身体立刻回收（火舌命中不参与）；
+- 关闭基类敌人检测 `bEnableBaseEnemyDetection = false`：火焰的判定只由火舌负责，避免“飞过就挂火”；
 - 其余（碰撞、飞行、命中、收回）全部沿用基类；
 - 方块本体不结算伤害；收回时销毁两条火舌。
 
@@ -153,7 +152,7 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 - 一个 Actor = 一条单侧火舌，不依赖 `ACS_FireCubeProjectile`，可被陷阱 / 武器 / Boss 复用；
 - 对外：`InitFlameTongue(Source, Instigator, Direction, Settings)`、`SetDirection`、`StartFlame`、`StopFlame`、`OnFlameHit`；
 - 视觉：C++ 只有胶囊判定；`BP_FlameTongue` 子类挂 Niagara / 音效；
-- 参数：`FCSFlameTongueSettings`（间隔、伤害、长度、半径、持续、属性时长）。
+- 参数：`FCSFlameTongueSettings`（间隔、伤害、是否伤害玩家）。
 
 ### 4.2 `ACS_FireCubeProjectile`（`Source/.../Public/Projectile/CS_FireCubeProjectile.h`）
 
@@ -165,8 +164,8 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 ### 4.3 与基类钩子的关系
 
 - 基类的 `OnEnemyHitEffect` 是给雷劈 / 自然方块用的；火焰**不使用**它；
-- 火焰的伤害由独立火舌结算，和方块的命中流程解耦；
-- 基类已有的 `bEnablePhysicsOnImpact`、`bEnableEnemyKnockback` 由火焰子类关闭。
+- 火焰的伤害由火舌上报后走统一管线，和方块的命中流程解耦；
+- 基类已有的 `bEnablePhysicsOnImpact`、`bEnableEnemyKnockback`、`bEnableBaseEnemyDetection`（新增）由火焰子类关闭。
 
 ---
 
@@ -177,16 +176,14 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 | `FlameTongueClass` | 火舌类；建议指向 `BP_FlameTongue` |
 | `FlameSettings.DamageInterval` | 伤害检测间隔 |
 | `FlameSettings.FlameDamage` | 每次检测的单次火焰伤害 |
-| `FlameSettings.Length` | 单条火舌长度（cm） |
-| `FlameSettings.Radius` | 火舌半径（cm） |
-| `FlameSettings.Duration` | 单次喷火持续时间；<= 0 表示一直喷到停 |
-| `FlameSettings.AttributeDuration` | 火焰属性 / 火星持续时间 |
+| `FlameSettings.bDamagePlayer` | 是否也伤害玩家（默认 false） |
 | `FlameMuzzleOffset` | 火舌生成点离方块中心的距离；0 = 自动取 `CubeSize / 2` |
+| `bRecallOnAnyImpact` | **火焰默认 true**：撞任何物体立刻收回 |
 | `bSprayWhileReturning` | 收回期间是否继续喷火 |
 | `bEnablePhysicsOnImpact` | **固定 false** |
 | `bEnableEnemyKnockback` | **固定 false** |
 
-> 伤害只由火舌结算，方块本体不造成伤害；敌人进入范围即可受伤。
+> 火舌只上报伤害，实际结算走统一管线；属性持续时间由 `ELEMENT.md` 的状态定义维护，不再放火舌参数里。
 
 ---
 
@@ -200,11 +197,11 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 | `OnFireHit(Enemy, bFirstHit, Damage)` | 广播 | 每次火舌伤害 |
 | `OnEmberAttached(Enemy, bFirstHit)` | 广播 | 火星挂点 / 刷新（表现层） |
 | `ACS_FlameTongue::OnFlameHit(Enemy, bFirstHit, Damage)` | 广播 | 单条火舌的命中，可单独复用 |
-| `ApplyElement(...)` | 调用 | 属性系统接入点（待定） |
+| `ApplyElementalDamage(...)` | 调用 | 统一伤害管线（见 `ELEMENT.md`） |
 
 ---
 
-## 7. 联动对照表（只记录，当前不实现）
+## 7. 联动对照表（已由 `ELEMENT.md` 统一定义）
 
 | 已有属性 | 新属性 | 联动 | 来源 |
 | --- | --- | --- | --- |
@@ -215,7 +212,7 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 | 火 | 自然 | 灼烧 | 图 2 |
 | 雷 | 自然 | 导电 | 图 2 |
 
-> 火焰方块只负责广播火焰属性 / 火星事件；反应由联动系统单独做。
+> 火焰方块只负责让火舌上报命中；反应判定与消耗由 `ELEMENT.md` 第 5 节统一处理。
 
 ---
 
@@ -236,10 +233,8 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 
 ## 9. 待确认
 
-1. **属性系统归属**：`ApplyElement / HasElement` 由谁实现？当前 `ApplyFireAttribute` 只打日志。
-2. **玩家侧效果**：火焰属性给玩家触发什么？（先留接口与事件）
-3. **联动矩阵**：第 7 节的「火 + 雷 = 爆炸 / 火 + 自然 = 灼烧 / 雷 + 自然 = 导电」是否正确？
-4. **自动收回**：当前基类撞敌是穿透继续飞；如果基类侧要改成命中收回，需要基类负责人确认。
+1. **玩家侧效果**：本期不做，`UCS_ElementComponent` 接口保持通用。
+2. **自动收回**：当前基类撞敌是穿透继续飞；如果基类侧要改成命中收回，需要基类负责人确认。
 
 ---
 
@@ -249,7 +244,7 @@ bEnableEnemyKnockback = false;    // 是否弹开敌人
 - **基类命中行为**：当前基类撞敌是穿透继续飞，不主动收回；如果预期是「命中收回」，属于基类侧改动。
 - **BP 旧属性**：`BP_FireCube` 里可能还留着 `BurnTotalDamage / BurnDuration / BurnTickInterval`，重编译蓝图会清掉。
 - **火舌视觉**：C++ 没有网格 / Niagara；需要在 `BP_FlameTongue` 里挂。
-- **伤害归因**：`DamageCauser = 火舌`；击杀统计如果按 Causer 找玩家，需要改用 Instigator 或额外标记。
+- **伤害归因**：接入统一管线后 `DamageCauser = 玩家角色`，火舌不再承担归因；击杀统计直接按 Causer 判断玩家即可。
 - **性能**：每次投掷生成两个火舌 Actor；每个火舌一个 timer。火墙数量多时再考虑对象池。
 - **构建环境**：编译前必须关 UnrealEditor；UBT 需要写 `%LOCALAPPDATA%\UnrealBuildTool`，在受限沙箱下要放行。
 

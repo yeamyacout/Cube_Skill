@@ -9,14 +9,18 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "NiagaraTypes.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogCSLightningFX, Log, All);
 
 namespace
 {
@@ -154,7 +158,7 @@ void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 	}
 
 	// 基类已完成范围扫描，这里只需处理「被扫到的这一个敌人」
-	Enemy->TakeDamage(LightningDamage, FDamageEvent(), nullptr, this);
+	ApplyElementalDamage(MakeElementHit(Enemy, LightningDamage, CSElementTags::Lightning()));
 	SpawnEnemyHitEffects(Enemy);
 }
 
@@ -230,6 +234,54 @@ void ACS_LightningCubeProjectile::SpawnEnemyHitEffects(ACS_EnemyCharacter* Enemy
 	Comp->SetNiagaraVariableFloat(TEXT("ScaleX"), EffectScale.X);
 	Comp->SetNiagaraVariableFloat(TEXT("ScaleY"), EffectScale.Y);
 	Comp->SetNiagaraVariableFloat(TEXT("ScaleZ"), EffectScale.Z);
+
+	// 骨骼网格没开 CPU Access 时，Niagara 的三角面/顶点采样函数会被直接解绑，
+	// 采样位置全为 0，表现就是电弧缩在敌人脚底。这里提前点破，省得再去翻 Niagara 日志。
+	if (USkeletalMesh* MeshAsset = (EnemyChar && EnemyChar->GetMesh())
+		? EnemyChar->GetMesh()->GetSkeletalMeshAsset()
+		: nullptr)
+	{
+		static TSet<const USkeletalMesh*> WarnedNoCPUAccess;
+		if (!WarnedNoCPUAccess.Contains(MeshAsset))
+		{
+			bool bAnyLODAllowsCPUAccess = false;
+			for (int32 LODIndex = 0; LODIndex < MeshAsset->GetLODNum(); ++LODIndex)
+			{
+				const FSkeletalMeshLODInfo* LODInfo = MeshAsset->GetLODInfo(LODIndex);
+				if (LODInfo && LODInfo->bAllowCPUAccess)
+				{
+					bAnyLODAllowsCPUAccess = true;
+					break;
+				}
+			}
+
+			if (!bAnyLODAllowsCPUAccess)
+			{
+				WarnedNoCPUAccess.Add(MeshAsset);
+				UE_LOG(LogCSLightningFX, Warning,
+					TEXT("[雷电] 敌人骨骼网格 %s 的所有 LOD 都没开 Allow CPU Access，"
+						 "Niagara 骨骼采样拿不到三角形数据，电弧会全部塌在脚底。请在 LOD Settings 里勾上。"),
+					*MeshAsset->GetName());
+			}
+		}
+	}
+
+	// 新特效用 Sample Skeletal Mesh 采样敌人身体。该数据接口只认
+	// SkeletalMeshComponent / SkeletalMeshActor / Actor，所以直接把敌人的网格组件喂进去。
+	// 只有资产里真存在这个用户参数才写值；没有就直接跳过，老特效不受影响。
+	if (!EnemyHitFXMeshParam.IsNone() && EnemyChar && EnemyChar->GetMesh())
+	{
+		TArray<FNiagaraVariable> UserParams;
+		FX->GetExposedParameters().GetParameters(UserParams);
+
+		const bool bHasMeshParam = UserParams.ContainsByPredicate(
+			[this](const FNiagaraVariable& Param) { return Param.GetName() == EnemyHitFXMeshParam; });
+
+		if (bHasMeshParam)
+		{
+			Comp->SetVariableObject(EnemyHitFXMeshParam, EnemyChar->GetMesh());
+		}
+	}
 
 	ScheduleDestroyNiagara(World, Comp, EnemyHitFXDuration);
 }
@@ -430,7 +482,7 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 				continue;
 			}
 
-			Target->TakeDamage(TeleportPathDamage, FDamageEvent(), nullptr, this);
+			ApplyElementalDamage(MakeElementHit(Target, TeleportPathDamage, CSElementTags::Lightning()));
 			SpawnEnemyHitEffects(Target);
 		}
 	}

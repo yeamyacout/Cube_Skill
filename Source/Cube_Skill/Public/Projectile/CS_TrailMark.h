@@ -47,8 +47,8 @@ public:
 	 * 真正执行单点效果（由 Group 广播时调用）
 	 *
 	 * 与 OnCubeOverlap 分开是为了打断递归。
-	 * @param InEffectLifetime 触发后本点的存活时长（秒），由 Group 统一指定，
-	 *                          保证同一条轨迹所有点同时消失
+	 * 触发只切换紫色特效，不改变本点寿命（按出生时间到期）。
+	 * @param InEffectLifetime 兼容旧调用保留，当前不参与寿命计算
 	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Trail")
 	void ExecuteTrailEffect(FGameplayTag CubeTag, float InEffectLifetime);
@@ -84,7 +84,12 @@ protected:
 	UPROPERTY()
 	TObjectPtr<class UNiagaraComponent> TrailFXComponent;
 
-	/** 待生成的特效资源 */
+	/**
+	 * 待生成的特效资源。
+	 *
+	 * 运行期由生成它的自然方块传入（见 ACS_NatureCubeProjectile::TrailFX），
+	 * 所以这里不暴露到蓝图；要改轨迹特效请改方块的 TrailFX。
+	 */
 	UPROPERTY()
 	TObjectPtr<UNiagaraSystem> PendingFX;
 
@@ -99,10 +104,7 @@ protected:
 	UNiagaraSystem* LoadPurpleFX() const;
 
 	/**
-	 * 被触发后再额外存活的时间（秒）
-	 *
-	 * 紫色特效是一次性爆发型，播完就透明；
-	 * 若点立即销毁，玩家会完全看不到变色，所以触发时延长寿命。
+	 * @deprecated 触发不改寿命后本字段不再参与逻辑，保留以兼容旧蓝图。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Trail", meta = (ClampMin = "0.0", Units = "s"))
 	float TriggeredExtraLifetime = 5.f;

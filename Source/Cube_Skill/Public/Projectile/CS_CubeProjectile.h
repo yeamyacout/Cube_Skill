@@ -5,6 +5,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "GameplayTagContainer.h"
+#include "Status/CS_StatusTypes.h"
 #include "CS_CubeProjectile.generated.h"
 
 class UStaticMeshComponent;
@@ -14,6 +15,10 @@ class ACS_EnemyCharacter;
 
 /** 状态变化事件 */
 DECLARE_DYNAMIC_MULTICAST_DELEGATE(FCSOnProjectileStateChanged);
+
+/** 元素命中事件（表现层挂属性 / 爆炸 / 导电特效） */
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FCSOnElementHit,
+	ACS_EnemyCharacter*, Target, FGameplayTag, ElementTag, float, Damage);
 
 /** 方块状态 */
 UENUM(BlueprintType)
@@ -78,6 +83,21 @@ public:
 	FCSOnProjectileStateChanged OnStateChanged;
 
 	/**
+	 * 统一元素伤害入口
+	 *
+	 * 火舌 / 雷检测 / 自然命中 / 轨迹 / 爆炸连锁全都走这里：
+	 * 伤害归因给玩家，元素交给 UCS_ElementComponent 处理。
+	 */
+	void ApplyElementalDamage(const FCSElementHitContext& Context);
+
+	/** 以本方块为来源构造一次命中上下文（玩家归因自动填好） */
+	FCSElementHitContext MakeElementHit(ACS_EnemyCharacter* Target, float Damage,
+		const FGameplayTag& ElementTag) const;
+
+	UPROPERTY(BlueprintAssignable, Category = "CS|Projectile")
+	FCSOnElementHit OnElementHit;
+
+	/**
 	 * 本方块的元素标签（雷电 / 火焰 / 自然…）
 	 *
 	 * 轨迹点靠它区分"是哪种能力撞上来的"，从而做出不同反应。
@@ -136,8 +156,8 @@ protected:
 	/** 应用发射速度 */
 	void ApplyLaunchVelocity();
 
-	/** 命中敌人：推敌 + 停住 + 延迟回收 */
-	void ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVector& PushDir);
+	/** 命中敌人：推敌 + 停住 + 延迟回收（bPhysicalContact = 本体真的撞上了） */
+	void ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVector& PushDir, bool bPhysicalContact = false);
 
 	/**
 	 * 命中敌人时的额外效果钩子（子类覆写）
@@ -215,6 +235,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Recall", meta = (ClampMin = "0.0"))
 	float RecallDelayAfterHit = 1.f;
 
+	/**
+	 * 撞到任何物体（墙 / 道具 / 敌人）都立刻回收
+	 *
+	 * 开启后绕过 RecallDelayAfterHit，碰撞同帧开始回收；
+	 * 默认关闭，普通方块仍保持“撞墙延迟 1 秒”的旧手感。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Recall")
+	bool bRecallOnAnyImpact = false;
+
 	/** 回收飞行速度（cm/s） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Recall", meta = (ClampMin = "0.0"))
 	float RecallSpeed = 4000.f;
@@ -240,6 +269,17 @@ protected:
 
 	/** 最大飞行距离（厘米），内部使用，由 MaxTravelDistanceMeters 换算 */
 	float MaxTravelDistance = 3500.f;
+
+	/**
+	 * 最大飞行时间（秒），0 = 不限
+	 *
+	 * 与最大飞行距离同时生效，谁先到就回收。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Flight|Range", meta = (ClampMin = "0.0", Units = "s"))
+	float MaxFlightTime = 0.f;
+
+	/** 发射时刻（世界时间秒），用于飞行时间上限判定 */
+	float FlightStartTime = 0.f;
 
 /** 回收超时（秒），防止被夹死永久滞留 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Recall", meta = (ClampMin = "1.0"))
@@ -395,6 +435,15 @@ protected:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Switches")
 	bool bEnableEnemyKnockback = true;
+
+	/**
+	 * 是否使用基类的敌人检测
+	 *
+	 * 火焰方块关闭它：火焰的判定完全由火舌负责，
+	 * 否则方块飞过敌人就会挂火，和火舌重复。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Projectile|Switches")
+	bool bEnableBaseEnemyDetection = true;
 
 	// ---------- 碰撞转物理 ----------
 

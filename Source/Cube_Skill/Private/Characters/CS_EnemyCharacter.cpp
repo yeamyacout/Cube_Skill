@@ -8,6 +8,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
 #include "Components/CS_HealthComponent.h"
+#include "Components/CS_ElementComponent.h"
 #include "GAS/Abilities/CS_AbilitySystemComponent.h"
 #include "GAS/Abilities/CS_HitReact.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -20,6 +21,9 @@ ACS_EnemyCharacter::ACS_EnemyCharacter()
 	PrimaryActorTick.bStartWithTickEnabled = true;
 	
 	HealthComponent = CreateDefaultSubobject<UCS_HealthComponent>(TEXT("HealthComponent"));
+
+	// 属性容器：火 / 自然 / 毒 / 减速 / 灼烧 / 导电都在这里维护
+	ElementComponent = CreateDefaultSubobject<UCS_ElementComponent>(TEXT("ElementComponent"));
 
 	CS_AbilitySystemComponent = CreateDefaultSubobject<UCS_AbilitySystemComponent>("CS_AbilitySystemComponent");
 	//设置是否可以复制
@@ -211,6 +215,12 @@ void ACS_EnemyCharacter::EndKnockback()
 		return;
 	}
 
+	// 僵直还在时同样不要恢复：谁最后结束，谁负责把 AI / 输入恢复
+	if (bIsStunned)
+	{
+		return;
+	}
+
 	// 恢复 AI 的移动输入
 	if (AController* Ctrl = GetController())
 	{
@@ -370,6 +380,76 @@ void ACS_EnemyCharacter::Tick(float DeltaSeconds)
 					EndKnockback();
 				}
 			}
+		}
+	}
+}
+
+
+void ACS_EnemyCharacter::ApplyStun(float Duration)
+{
+	(void)Duration; // 时长由 ElementComponent 的导电状态推进，这里只负责锁状态
+
+	bIsStunned = true;
+
+	// 击飞期间 AI / 输入已经被锁住，这里只记状态；
+	// 恢复交给最后结束的那个系统（见 EndKnockback / EndStun）。
+	if (bIsKnockedBack)
+	{
+		return;
+	}
+
+	if (AAIController* AI = Cast<AAIController>(GetController()))
+	{
+		AI->StopMovement();
+		AI->ClearFocus(EAIFocusPriority::Gameplay);
+		AI->ClearFocus(EAIFocusPriority::Move);
+		AI->ClearFocus(EAIFocusPriority::LastFocusPriority);
+
+		if (UBrainComponent* Brain = AI->GetBrainComponent())
+		{
+			Brain->StopLogic(TEXT("Stun"));
+		}
+	}
+
+	// 输入锁住后，行为树即使还在跑也发不出移动指令
+	if (AController* OwnerController = GetController())
+	{
+		OwnerController->SetIgnoreMoveInput(true);
+	}
+
+	// 僵直不干涉物理位移（击飞照常），只把当前移动停住
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->StopMovementImmediately();
+	}
+}
+
+
+void ACS_EnemyCharacter::EndStun()
+{
+	bIsStunned = false;
+
+	// 击飞接管期间不要抢着恢复，等 EndKnockback 按标志位决定
+	if (bIsKnockedBack)
+	{
+		return;
+	}
+
+	if (HealthComponent && HealthComponent->IsDead())
+	{
+		return;
+	}
+
+	if (AController* OwnerController = GetController())
+	{
+		OwnerController->SetIgnoreMoveInput(false);
+	}
+
+	if (AAIController* AI = Cast<AAIController>(GetController()))
+	{
+		if (UBrainComponent* Brain = AI->GetBrainComponent())
+		{
+			Brain->RestartLogic();
 		}
 	}
 }

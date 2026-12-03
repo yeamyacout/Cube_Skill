@@ -19,7 +19,7 @@ class ACS_EnemyCharacter;
  *
  * 职责：
  *   · 持有绿雾位置列表，定期逐个做球形 Overlap
- *   · 对范围内的敌人施加减速
+ *   · 对范围内的敌人施加 Status.Slow 状态（速度恢复由属性组件负责）
  *   · 自身寿命到了就销毁自己
  *
  * 设计取舍：
@@ -54,35 +54,8 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void Tick(float DeltaSeconds) override;
 
-	/** 对所有存活雾气做范围检测并减速 */
+	/** 对所有存活雾气做范围检测，给敌人挂减速状态 */
 	void ApplySlowToEnemiesInField();
-
-	/** 推进已减速敌人的恢复计时，到期的还原原速 */
-	void UpdateSlowedEnemies(float DeltaSeconds);
-
-	/**
-	 * 单个敌人的减速状态
-	 *
-	 * 由本减速场自己记录原始速度，而不是每次去读 MaxWalkSpeed 反推 —
-	 * 后者在多个系统同时修改速度时会误判，导致永远恢复不回正常速度。
-	 */
-	struct FEnemySlowState
-	{
-		/** 被减速前的原始速度 */
-		float OriginalSpeed = 0.f;
-
-		/** 本次设置的减速值，用于到期时确认是否仍是自己的修改 */
-		float SlowedSpeed = 0.f;
-
-		/** 减速剩余时间（秒） */
-		float RemainingTime = 0.f;
-
-		/** 目标移动组件（弱引用，敌人销毁后自动失效） */
-		TWeakObjectPtr<class UCharacterMovementComponent> MoveComp;
-	};
-
-	/** 当前被本减速场减速的敌人 */
-	TMap<TWeakObjectPtr<ACS_EnemyCharacter>, FEnemySlowState> SlowedEnemies;
 
 	/** 绿雾世界坐标 */
 	TArray<FVector> Points;

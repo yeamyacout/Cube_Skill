@@ -67,11 +67,10 @@ protected:
 	float GroupLifetime = 6.f;
 
 	/**
-	 * 被激活后的寿命（秒）
+	 * @deprecated 触发不再重置轨迹寿命，本字段已不参与逻辑。
 	 *
-	 * 触发时整条轨迹重置为这个值，让紫色特效完整存活一段时间。
-	 * 必须 ≥ ACS_TrailMark 的 TriggeredExtraLifetime，
-	 * 否则组会先到期把点销毁，紫色中途消失。
+	 * 保留是为了不破坏旧蓝图引用；要恢复"激活后统一延长"，
+	 * 在 TriggerWholeTrail 里对组和点重新赋值即可。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "0.1", Units = "s"))
 	float TriggeredLifetime = 3.f;
@@ -95,6 +94,13 @@ protected:
 	/** 轨迹失效半径（cm）：用于判断方块是否离轨迹足够近 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "1.0", Units = "cm"))
 	float TrailDetectRadius = 150.f;
+
+	/** 雷触发整条轨迹时，对轨迹上敌人结算的雷属性伤害 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "0.0"))
+	float TrailLightningDamage = 30.f;
+
+	/** 本次触发的方块（用于伤害归因；为空则直接结算） */
+	TWeakObjectPtr<ACS_CubeProjectile> TriggeringCube;
 
 	/** 需要排除的 Actor（玩家自己） */
 	TWeakObjectPtr<AActor> IgnoredActor;

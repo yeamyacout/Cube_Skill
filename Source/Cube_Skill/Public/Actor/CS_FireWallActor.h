@@ -8,6 +8,7 @@ class UBoxComponent;
 class UCameraShakeBase;
 class UNiagaraComponent;
 class UNiagaraSystem;
+class UParticleSystem;
 class UParticleSystemComponent;
 
 /**
@@ -69,6 +70,23 @@ protected:
 	/** Niagara 特效槽；在组件上填 Niagara System Asset。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|FireWall|FX")
 	TObjectPtr<UNiagaraComponent> WallFX;
+
+	/**
+	 * 火墙 Niagara 资产，蓝图类默认值面板改这里，BeginPlay 时套到 WallFX 组件。
+	 *
+	 * 为什么不让美术直接改组件：原生默认子组件的属性藏在组件细节里，
+	 * 一个 Actor 的默认值面板看不全，改起来容易漏。属性是唯一入口。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|FireWall|FX")
+	TObjectPtr<UNiagaraSystem> WallFXAsset;
+
+	/**
+	 * 火墙 Cascade 资产（旧管线备用槽）。
+	 *
+	 * 为空时保留组件上已填的 Template，不覆盖既有蓝图配置。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|FireWall|FX")
+	TObjectPtr<UParticleSystem> WallCascadeFXAsset;
 
 	/** 墙离玩家身体中心的水平距离。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FireWall", meta = (ClampMin = "0.0", Units = "cm"))

@@ -46,7 +46,7 @@ protected:
 	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
-	/** 命中敌人时施加中毒、减速、自然标记 */
+	/** 命中敌人时挂上自然属性（毒 / 减速是其载荷） */
 	virtual void OnEnemyHitEffect(ACS_EnemyCharacter* Enemy) override;
 
 	/**
@@ -98,17 +98,6 @@ protected:
 	 */
 	void HandOffTrailToSlowField();
 
-	// ========== 2. 敌人在身上的标记 ==========
-
-	/** 对敌人施加中毒（持续伤害） */
-	void ApplyPoison(ACS_EnemyCharacter* Enemy);
-
-	/** 对敌人施加减速，到时自动恢复原速 */
-	void ApplySlow(ACS_EnemyCharacter* Enemy, float Duration);
-
-	/** 在敌人身上挂一个限时标记特效 */
-	void AttachMarkEffect(ACS_EnemyCharacter* Enemy, UNiagaraSystem* Effect, float Duration);
-
 	// ========== 轨迹参数 ==========
 
 	/** 轨迹标记使用的特效（发射神秘气液体） */
@@ -150,22 +139,6 @@ protected:
 
 	// ========== 负面状态参数 ==========
 
-	/** 中毒总伤害 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Poison", meta = (ClampMin = "0.0"))
-	float PoisonTotalDamage = 25.f;
-
-	/** 中毒持续时间（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Poison", meta = (ClampMin = "0.1", Units = "s"))
-	float PoisonDuration = 3.f;
-
-	/** 中毒跳伤间隔（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Poison", meta = (ClampMin = "0.05", Units = "s"))
-	float PoisonTickInterval = 0.5f;
-
-	/** 中毒时在敌人身上挂的特效 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Poison")
-	TObjectPtr<UNiagaraSystem> PoisonMarkFX;
-
 	/** 减速比例（0~1，0.5 = 速度减半） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Slow", meta = (ClampMin = "0.0", ClampMax = "1.0"))
 	float SlowRatio = 0.5f;
@@ -173,24 +146,6 @@ protected:
 	/** 命中后的减速持续时间（秒） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Slow", meta = (ClampMin = "0.1", Units = "s"))
 	float SlowDuration = 3.f;
-
-	/** 减速时在敌人身上挂的特效 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Slow")
-	TObjectPtr<UNiagaraSystem> SlowMarkFX;
-
-	// ========== 自然标记参数 ==========
-
-	/** 命中后在敌人身上保留自然属性的时长（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|NatureMark", meta = (ClampMin = "0.1", Units = "s"))
-	float NatureMarkDuration = 10.f;
-
-	/** 自然标记使用的特效 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|NatureMark")
-	TObjectPtr<UNiagaraSystem> NatureMarkFX;
-
-	/** 敌人身上三种标记特效的统一缩放倍数 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|NatureMark", meta = (ClampMin = "0.01"))
-	float MarkFXScale = 1.f;
 
 	// ========== 左右两面攻击判定 ==========
 

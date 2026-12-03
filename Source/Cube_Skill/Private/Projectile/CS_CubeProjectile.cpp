@@ -4,6 +4,7 @@
 #include "Projectile/CS_CubeProjectile.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Components/CS_ElementComponent.h"
 #include "Components/SphereComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/CollisionProfile.h"
@@ -23,6 +24,8 @@
 #include "UObject/ConstructorHelpers.h"
 
 #define CS_CUBE_MESH_PATH TEXT("/Engine/BasicShapes/Cube.Cube")
+
+DEFINE_LOG_CATEGORY_STATIC(LogCSCube, Log, All);
 
 // 回收到达判定频率（秒），约 60fps
 #define CS_RECALL_CHECK_INTERVAL 0.016f
@@ -100,11 +103,13 @@ void ACS_CubeProjectile::SetMeshRelativeScale(const FVector& NewScale)
 
 	// 碰撞球半径跟随网格缩放：
 	// 引擎内置 Cube 边长 100，缩放 S 后视觉边长 = 100 * S，
-	// 碰撞球半径取其一半再放大 2 倍 = 100 * S
+	// 碰撞球半径取视觉边长的一半，让球正好内切方块。
+	// 之前写成 100 * S（= CubeSize）导致判定球是方块的两倍大，
+	// 飞行时很容易在出生保护期内就压到地面，Hit 被忽略后表现成“穿墙不回收”。
 	if (CollisionComponent)
 	{
 		const float MaxScale = FMath::Max3(NewScale.X, NewScale.Y, NewScale.Z);
-		CollisionComponent->SetSphereRadius(100.f * MaxScale);
+		CollisionComponent->SetSphereRadius(50.f * MaxScale);
 	}
 }
 
@@ -113,8 +118,20 @@ void ACS_CubeProjectile::BeginPlay()
 {
 	Super::BeginPlay();
 
+	UE_LOG(LogCSCube, Log, TEXT("[方块] %s（%s）BeginPlay：碰撞=%d 球半径=%.1f 任何碰撞回收=%d"),
+		*GetNameSafe(this), *GetClass()->GetName(),
+		bEnableCollisionDetection ? 1 : 0,
+		CollisionComponent ? CollisionComponent->GetScaledSphereRadius() : -1.f,
+		bRecallOnAnyImpact ? 1 : 0);
+
 	// 米 → 厘米
 	MaxTravelDistance = MaxTravelDistanceMeters * 100.f;
+
+	// 记录发射时刻，供 MaxFlightTime 判定
+	if (UWorld* World = GetWorld())
+	{
+		FlightStartTime = World->GetTimeSeconds();
+	}
 
 	// 保险：确保组件是 Movable（蓝图可能把 Mobility 改回 Static）
 	if (CollisionComponent)
@@ -294,6 +311,12 @@ void ACS_CubeProjectile::ApplyLaunchVelocity()
 
 	const FVector LaunchVel = PendingLaunchDirection * InitialSpeed;
 
+	UE_LOG(LogCSCube, Log, TEXT("[发射] %s（%s）碰撞开关=%d 组件状态=%d 初速=%.0f"),
+		*GetNameSafe(this), *GetClass()->GetName(),
+		bEnableCollisionDetection ? 1 : 0,
+		CollisionComponent ? (int32)CollisionComponent->GetCollisionEnabled() : -1,
+		InitialSpeed);
+
 	ProjectileMovement->MaxSpeed = InitialSpeed + 1.f;
 	ProjectileMovement->ProjectileGravityScale = GravityScale;
 
@@ -382,6 +405,13 @@ void ACS_CubeProjectile::GetEnemyDetectSpheres(TArray<FDetectSphere>& OutSpheres
 
 void ACS_CubeProjectile::CheckNearbyEnemies()
 {
+	// 火焰方块关闭基类检测：它的判定完全由火舌负责，
+	// 否则方块飞过敌人就会挂火，和火舌重复。
+	if (!bEnableBaseEnemyDetection)
+	{
+		return;
+	}
+
 	// 已销毁/已回收完毕就彻底停掉
 	if (State == ECSProjectileState::Recalled)
 	{
@@ -566,6 +596,38 @@ void ACS_CubeProjectile::CheckTravelDistance()
 		return;
 	}
 
+	// 飞行时间上限：和距离上限互为保险，谁先到谁回收
+	if (MaxFlightTime > 0.f)
+	{
+		if (UWorld* World = GetWorld())
+		{
+			if (World->GetTimeSeconds() - FlightStartTime >= MaxFlightTime)
+			{
+				World->GetTimerManager().ClearTimer(DistanceCheckTimerHandle);
+				StartRecall();
+				return;
+			}
+		}
+	}
+
+	// 兜底：飞行中但速度几乎为 0（碰撞事件没触发 / 被卡住）
+	// 注意放在超距判定之前，避免撞墙后飞不回来却一直等到超距。
+	if (!bHasCollided && !bIsReturning && bIsFlying && ProjectileMovement)
+	{
+		const float Speed = ProjectileMovement->Velocity.Size();
+		const float Elapsed = GetWorld()->GetTimeSeconds() - LaunchStartTime;
+		if (Elapsed > 0.3f && Speed < 20.f)
+		{
+			UE_LOG(LogCSCube, Warning,
+				TEXT("[命中] %s 飞行中速度异常（%.1f cm/s），判定被挡住 → 兜底回收"),
+				*GetNameSafe(this), Speed);
+			bHasCollided = true;
+			SetState(ECSProjectileState::Blocked);
+			StartRecall();
+			return;
+		}
+	}
+
 	const float DistToOwner = FVector::Dist(GetActorLocation(), OwnerActor->GetActorLocation());
 
 	// 超距回收（无论是否碰撞过、是否已转物理，都要生效）
@@ -602,7 +664,7 @@ void ACS_CubeProjectile::CheckTravelDistance()
 }
 
 
-void ACS_CubeProjectile::ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVector& PushDir)
+void ACS_CubeProjectile::ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVector& PushDir, bool bPhysicalContact)
 {
 	if (!Enemy)
 	{
@@ -682,12 +744,17 @@ void ACS_CubeProjectile::ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVecto
 
 	// 只把敌人记为"已命中"，方块本身保持 Flying 状态
 	// 不设置 bHasCollided，不切换状态，不启动回收
+	// （除非开了「撞任何物体立刻收回」且这次是本体真的撞上，而不是范围检测）
+	if (bRecallOnAnyImpact && bPhysicalContact)
+	{
+		StartRecall();
+	}
 }
 
 
 void ACS_CubeProjectile::HitEnemyImmediately(ACS_EnemyCharacter* Enemy, const FVector& Direction)
 {
-	ProcessEnemyHit(Enemy, Direction);
+	ProcessEnemyHit(Enemy, Direction, /*bPhysicalContact=*/true);
 }
 
 
@@ -732,10 +799,19 @@ void ACS_CubeProjectile::StopEnemyPush()
 void ACS_CubeProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* OtherActor, UPrimitiveComponent* OtherComp,
 	FVector NormalImpulse, const FHitResult& Hit)
 {
-	// 出生保护期内忽略
+	UE_LOG(LogCSCube, Log, TEXT("[命中] %s（%s）撞到 %s（armed=%d collided=%d returning=%d）"),
+		*GetNameSafe(this), *GetClass()->GetName(), *GetNameSafe(OtherActor),
+		bCollisionArmed ? 1 : 0, bHasCollided ? 1 : 0, bIsReturning ? 1 : 0);
+
+	// 出生保护期内只忽略“发射者自己”，墙 / 地面 / 敌人照常处理。
+	// 旧逻辑会忽略保护期内的一切碰撞：方块出生时若已经蹭到地面或敌人，
+	// 这次 Hit 被丢掉后再也不会重新触发，表现就是“撞了不回收、继续飞”。
 	if (!bCollisionArmed)
 	{
-		return;
+		if (bIgnoreOwner && OtherActor == GetOwner())
+		{
+			return;
+		}
 	}
 
 	if (!OtherActor || OtherActor == this)
@@ -783,7 +859,15 @@ void ACS_CubeProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* O
 				}
 
 				AlreadyHitEnemies.Add(Enemy);
-				ProcessEnemyHit(Enemy, PushDir);
+				ProcessEnemyHit(Enemy, PushDir, /*bPhysicalContact=*/true);
+			}
+			else if (bRecallOnAnyImpact)
+			{
+				// 范围检测已经命中过这个敌人，但现在是本体真的撞上了：
+				// 只触发回收，不重复结算伤害。
+				UE_LOG(LogCSCube, Log, TEXT("[命中] %s 本体撞到已检测敌人 %s → 立刻回收"),
+					*GetNameSafe(this), *GetNameSafe(Enemy));
+				StartRecall();
 			}
 		}
 		return;
@@ -810,6 +894,21 @@ void ACS_CubeProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* O
 	}
 
 	SetState(ECSProjectileState::Blocked);
+
+	// 「撞任何物体立刻收回」：跳过延迟，直接进入回收
+	if (bRecallOnAnyImpact)
+	{
+		UE_LOG(LogCSCube, Log, TEXT("[命中] %s 墙体命中 → 立刻回收"), *GetNameSafe(this));
+		if (UWorld* World = GetWorld())
+		{
+			World->GetTimerManager().ClearTimer(RecallDelayTimerHandle);
+		}
+		StartRecall();
+		return;
+	}
+
+	UE_LOG(LogCSCube, Log, TEXT("[命中] %s 墙体命中 → 延迟 %.2f 秒回收"),
+		*GetNameSafe(this), RecallDelayAfterHit);
 
 	if (UWorld* World = GetWorld())
 	{
@@ -916,8 +1015,13 @@ void ACS_CubeProjectile::StartRecall(float ReturnSpeed)
 {
 	if (bIsReturning || State == ECSProjectileState::Recalled)
 	{
+		UE_LOG(LogCSCube, Log, TEXT("[回收] %s 忽略：already=%d state=%d"),
+			*GetNameSafe(this), bIsReturning ? 1 : 0, (int32)State);
 		return;
 	}
+
+	UE_LOG(LogCSCube, Log, TEXT("[回收] %s 开始回收（state=%d）"),
+		*GetNameSafe(this), (int32)State);
 
 	if (UWorld* World = GetWorld())
 	{
@@ -1144,4 +1248,35 @@ ACS_CubeProjectile* ACS_CubeProjectile::SpawnAndLaunch(
 	}
 
 	return Projectile;
+}
+
+
+FCSElementHitContext ACS_CubeProjectile::MakeElementHit(ACS_EnemyCharacter* Target, float Damage,
+	const FGameplayTag& ElementTag) const
+{
+	FCSElementHitContext Context;
+	Context.Target = Target;
+	Context.Damage = Damage;
+	Context.ElementTag = ElementTag;
+	Context.DamageSource = const_cast<ACS_CubeProjectile*>(this);
+	Context.InstigatorPawn = GetInstigator();
+	Context.InstigatorController = GetInstigatorController();
+	Context.bApplyPayload = true;
+	Context.ChainDepth = 0;
+	return Context;
+}
+
+
+void ACS_CubeProjectile::ApplyElementalDamage(const FCSElementHitContext& Context)
+{
+	if (!Context.Target)
+	{
+		return;
+	}
+
+	// 统一结算：伤害 + 属性/反应
+	UCS_ElementComponent::ApplyElementalHit(Context);
+
+	// 表现层挂特效用；C++ 不硬依赖具体 Niagara
+	OnElementHit.Broadcast(Context.Target, Context.ElementTag, Context.Damage);
 }

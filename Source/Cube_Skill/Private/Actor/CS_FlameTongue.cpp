@@ -6,6 +6,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/CapsuleComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
@@ -40,7 +41,6 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 {
 	SourceActor = InSource;
 	InstigatorController = InInstigator;
-	Settings = InSettings;
 
 	// 生成者就是伤害归属的「主人」；方块被销毁时火舌也能感知
 	SetOwner(InSource);
@@ -48,6 +48,9 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	Direction = InDirection.GetSafeNormal();
 	if (bApplyDirection)
 	{
+		// Spawn 兜底的火舌：用生成方传入的参数覆盖
+		Settings = InSettings;
+
 		if (Direction.IsNearlyZero())
 		{
 			Direction = GetActorForwardVector();
@@ -59,7 +62,7 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	else
 	{
 		// 挂在方块上的火舌：保留 BP 摆好的相对朝向，
-		// 方向由整个方块的旋转决定，不再单独改这里
+		// 参数也用 BP_FireTougue 里自己的 Settings，而不是方块统一传入的。
 		Direction = GetActorForwardVector();
 	}
 }
@@ -133,6 +136,9 @@ void ACS_FlameTongue::DamageTick()
 		return;
 	}
 
+	// 先画判定体，方便在 PIE 里对齐胶囊和实际伤害范围
+	DrawDebugCapsuleIfNeeded();
+
 	// 生成者已经没了：火舌自动停，避免悬空 timer
 	if (!SourceActor.IsValid())
 	{
@@ -154,7 +160,9 @@ void ACS_FlameTongue::DamageTick()
 		const bool bFirstHit = !HitTargets.Contains(WeakTarget);
 		HitTargets.Add(WeakTarget);
 
-		if (Settings.FlameDamage > 0.f)
+		// 火焰方块接入统一管线后关闭直接伤害：
+		// 火舌只负责判定与广播，避免“火舌 + 方块”双份结算。
+		if (bApplyDamageDirectly && Settings.FlameDamage > 0.f)
 		{
 			// DamageCauser = 本 Actor（火焰），不是方块碰撞
 			Target->TakeDamage(Settings.FlameDamage, FDamageEvent(), InstigatorController.Get(), this);
@@ -166,6 +174,39 @@ void ACS_FlameTongue::DamageTick()
 			OnFlameHit.Broadcast(Enemy, bFirstHit, Settings.FlameDamage);
 		}
 	}
+}
+
+
+void ACS_FlameTongue::DrawDebugCapsuleIfNeeded() const
+{
+#if ENABLE_DRAW_DEBUG
+	if (!Settings.bShowDebugCapsule || !Capsule)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	const float Radius = FMath::Max(1.f, Capsule->GetScaledCapsuleRadius());
+	const float HalfHeight = FMath::Max(1.f, Capsule->GetScaledCapsuleHalfHeight());
+
+	// 直接用胶囊当前的世界变换 / 缩放，画出来的就是真正参与 Overlap 的那块形状
+	DrawDebugCapsule(
+		World,
+		Capsule->GetComponentLocation(),
+		HalfHeight,
+		Radius,
+		Capsule->GetComponentQuat(),
+		FColor(255, 120, 0),
+		false,
+		FMath::Max(0.05f, Settings.DamageInterval),
+		0,
+		2.f);
+#endif
 }
 
 

@@ -4,6 +4,7 @@
 #include "Projectile/CS_NatureCubeProjectile.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Components/CS_ElementComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
@@ -23,15 +24,6 @@ namespace CSANatureCubeLocals
 {
 	/** 轨迹标记特效（发射神秘气液体），绿色 */
 	const TCHAR* const DefaultTrailFXPath = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Green.NS_Absorption_Green");
-
-	/** 中毒标记特效，紫绿色系 */
-	const TCHAR* const DefaultPoisonMarkFXPath = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Teal.NS_Absorption_Teal");
-
-	/** 减速标记特效 */
-	const TCHAR* const DefaultSlowMarkFXPath = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Blue.NS_Absorption_Blue");
-
-	/** 自然属性标记特效 */
-	const TCHAR* const DefaultNatureMarkFXPath = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Orange.NS_Absorption_Orange");
 
 	/**
 	 * 延时后自动销毁特效
@@ -68,6 +60,13 @@ ACS_NatureCubeProjectile::ACS_NatureCubeProjectile()
 {
 	CubeColor = FLinearColor(0.15f, 0.9f, 0.2f, 1.f);   // 绿色，代表自然
 
+	// 碰到任何物体（墙 / 道具 / 敌人身体）立刻收回，不再把敌人弹开
+	bEnableCollisionDetection = true;
+	bEnablePhysicsOnImpact = false;
+	bEnableEnemyKnockback = false;
+	bRecallOnAnyImpact = true;
+	RecallDelayAfterHit = 0.f;
+
 	// 需要 Tick 来逐帧留下飞行轨迹
 	PrimaryActorTick.bCanEverTick = true;
 	PrimaryActorTick.bStartWithTickEnabled = true;
@@ -77,30 +76,20 @@ ACS_NatureCubeProjectile::ACS_NatureCubeProjectile()
 	{
 		TrailFX = TrailFinder.Object;
 	}
-
-	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> PoisonFinder(CSANatureCubeLocals::DefaultPoisonMarkFXPath);
-	if (PoisonFinder.Succeeded())
-	{
-		PoisonMarkFX = PoisonFinder.Object;
-	}
-
-	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> SlowFinder(CSANatureCubeLocals::DefaultSlowMarkFXPath);
-	if (SlowFinder.Succeeded())
-	{
-		SlowMarkFX = SlowFinder.Object;
-	}
-
-	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> NatureFinder(CSANatureCubeLocals::DefaultNatureMarkFXPath);
-	if (NatureFinder.Succeeded())
-	{
-		NatureMarkFX = NatureFinder.Object;
-	}
 }
 
 
 void ACS_NatureCubeProjectile::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// 蓝图里可能残留旧值，运行时再强制一次：
+	// 本体撞到任何物体立刻收回，不推敌、不转物理。
+	bEnableCollisionDetection = true;
+	bEnablePhysicsOnImpact = false;
+	bEnableEnemyKnockback = false;
+	bRecallOnAnyImpact = true;
+	RecallDelayAfterHit = 0.f;
 
 	LastTrailLocation = GetActorLocation();
 	bTrailStarted = false;
@@ -478,12 +467,19 @@ void ACS_NatureCubeProjectile::ApplyTrailSlow()
 	}
 #endif
 
-	// 一次检测内每个敌人只施加一次减速（已在上面去重）
+	// 一次检测内每个敌人只施加一次减速（已在上面去重）；
+	// 减速统一作为状态处理，多来源只保留一份并刷新时长。
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
-		if (Enemy)
+		if (!Enemy)
 		{
-			ApplySlow(Enemy, SlowDuration);
+			continue;
+		}
+
+		if (UCS_ElementComponent* Comp = Enemy->FindComponentByClass<UCS_ElementComponent>())
+		{
+			Comp->ApplyStatus(CSElementTags::Slow(), GetInstigator(),
+				GetInstigatorController(), true);
 		}
 	}
 }
@@ -496,135 +492,10 @@ void ACS_NatureCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 		return;
 	}
 
-	// 命中敌人：中毒 + 减速 + 留下自然标记
-	ApplyPoison(Enemy);
-	ApplySlow(Enemy, SlowDuration);
-	AttachMarkEffect(Enemy, NatureMarkFX, NatureMarkDuration);
+	// 自然命中不直接掉血（伤害来自毒的周期伤害），
+	// 这里只负责挂上自然属性；毒 / 减速是它的载荷。
+	ApplyElementalDamage(MakeElementHit(Enemy, 0.f, CSElementTags::Nature()));
 }
 
 
-void ACS_NatureCubeProjectile::ApplyPoison(ACS_EnemyCharacter* Enemy)
-{
-	UWorld* World = GetWorld();
-	if (!Enemy || !World)
-	{
-		return;
-	}
 
-	// 中毒在敌人身上挂一个持续 PoisonDuration 的标记特效
-	AttachMarkEffect(Enemy, PoisonMarkFX, PoisonDuration);
-
-	// 拆成多段跳伤，总伤害均分
-	const int32 TickCount = FMath::Max(1, FMath::RoundToInt(PoisonDuration / PoisonTickInterval));
-	const float DamagePerTick = PoisonTotalDamage / TickCount;
-
-	TWeakObjectPtr<ACS_EnemyCharacter> WeakEnemy(Enemy);
-	TWeakObjectPtr<ACS_NatureCubeProjectile> WeakSelf(this);
-
-	for (int32 i = 1; i <= TickCount; ++i)
-	{
-		FTimerHandle Handle;
-		World->GetTimerManager().SetTimer(
-			Handle,
-			FTimerDelegate::CreateWeakLambda(World, [WeakEnemy, WeakSelf, DamagePerTick]()
-			{
-				ACS_EnemyCharacter* Target = WeakEnemy.Get();
-				if (!Target)
-				{
-					return;
-				}
-
-				// 方块可能已销毁，此时把敌人自己当作伤害来源
-				AActor* Causer = WeakSelf.IsValid() ? static_cast<AActor*>(WeakSelf.Get()) : static_cast<AActor*>(Target);
-				Target->TakeDamage(DamagePerTick, FDamageEvent(), nullptr, Causer);
-			}),
-			PoisonTickInterval * i,
-			false);
-	}
-}
-
-
-void ACS_NatureCubeProjectile::ApplySlow(ACS_EnemyCharacter* Enemy, float Duration)
-{
-	UWorld* World = GetWorld();
-	if (!Enemy || !World || Duration <= 0.f)
-	{
-		return;
-	}
-
-	UCharacterMovementComponent* MoveComp = Enemy->GetCharacterMovement();
-	if (!MoveComp)
-	{
-		return;
-	}
-
-	// 记录减速前的原始速度，到期后恢复
-	const float OriginalSpeed = MoveComp->MaxWalkSpeed;
-	const float SlowedSpeed = OriginalSpeed * (1.f - SlowRatio);
-	MoveComp->MaxWalkSpeed = SlowedSpeed;
-
-	AttachMarkEffect(Enemy, SlowMarkFX, Duration);
-
-	TWeakObjectPtr<ACS_EnemyCharacter> WeakEnemy(Enemy);
-	TWeakObjectPtr<UCharacterMovementComponent> WeakMove(MoveComp);
-
-	FTimerHandle Handle;
-	World->GetTimerManager().SetTimer(
-		Handle,
-		FTimerDelegate::CreateWeakLambda(World, [WeakMove, OriginalSpeed, SlowedSpeed]()
-		{
-			UCharacterMovementComponent* MC = WeakMove.Get();
-			if (!MC)
-			{
-				return;
-			}
-
-			// 只有当前值仍是本次设置的减速值时才恢复，
-			// 避免覆盖掉后来施加的其他减速/加速效果
-			if (FMath::IsNearlyEqual(MC->MaxWalkSpeed, SlowedSpeed, 1.f))
-			{
-				MC->MaxWalkSpeed = OriginalSpeed;
-			}
-		}),
-		Duration,
-		false);
-}
-
-
-void ACS_NatureCubeProjectile::AttachMarkEffect(ACS_EnemyCharacter* Enemy, UNiagaraSystem* Effect, float Duration)
-{
-	UWorld* World = GetWorld();
-	if (!Enemy || !World || !Effect || Duration <= 0.f)
-	{
-		return;
-	}
-
-	// 优先挂骨骼网格，敌人移动时标记跟着走
-	ACharacter* EnemyChar = Cast<ACharacter>(Enemy);
-	USceneComponent* AttachTarget = EnemyChar && EnemyChar->GetMesh()
-		? EnemyChar->GetMesh()
-		: Enemy->GetRootComponent();
-
-	if (!AttachTarget)
-	{
-		return;
-	}
-
-	UNiagaraComponent* Comp = UNiagaraFunctionLibrary::SpawnSystemAttached(
-		Effect,
-		AttachTarget,
-		NAME_None,
-		FVector::ZeroVector,
-		FRotator::ZeroRotator,
-		EAttachLocation::KeepRelativeOffset,
-		/*bAutoDestroy=*/false,
-		/*bAutoActivate=*/true);
-
-	// 应用统一缩放（蓝图可调）
-	if (Comp)
-	{
-		Comp->SetWorldScale3D(FVector(MarkFXScale));
-	}
-
-	CSANatureCubeLocals::ScheduleDestroyNiagara(World, Comp, Duration);
-}
