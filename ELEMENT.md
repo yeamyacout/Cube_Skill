@@ -386,6 +386,6 @@ struct FCSActiveStatus
 ### 12.3 合并后仍需验证
 
 1. 编辑器里打开 `BP_NatureCube` / `BP_LightningCube`，确认没有因为删除 `StunDuration`、`Poison*` 等属性而出现蓝图编译错误。
-2. `DA_CS_StatusSet` 在 main 上不存在，需重新执行 `CS_CreateStatusSet` 或直接使用组件内置默认值。
+2. `DA_CS_StatusSet` 由本分支带入（main 上原本没有）；若资产被误删，重新执行 `CS_CreateStatusSet`，组件在资产为空时也会退回内置默认值。
 3. 轨迹样条与两侧喷毒依赖 `_SplineVFX`、`___FlameThrowerDragonBreath` 两个新资源包，首次打开项目需要等资源导入完成。
 
