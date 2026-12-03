@@ -57,6 +57,9 @@ public:
 	 *
 	 * 只锁 AI / 移动输入 / 当前移动，不改物理速度；
 	 * 与击飞互不矛盾：两者各自计时，最后结束的那个负责恢复。
+	 *
+	 * 自然标记、减速这些"元素状态"不放在本类，
+	 * 统一由 ElementComponent 承载并驱动本类的僵直入口。
 	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
 	void ApplyStun(float Duration);

@@ -359,3 +359,33 @@ struct FCSActiveStatus
 - **网络复制**：组件与状态均为本地实现，若以后要联机，需要补复制或改为 GAS。
 - **玩家侧**：本期未做，`UCS_ElementComponent` 不依赖敌人类型，后续挂到玩家即可；玩家效果需要另行设计。
 - **文档漂移**：`FIRE_CUBE.md` 里旧的 `ApplyFireAttribute` / `AttributeDuration` 描述已按本文件更新。
+
+---
+
+## 12. 与 main 的合并记录（2026-12-03）
+
+主线在 `c6a4e63` 之后多了 5 个提交，其中 `81f6e72`（雷+自然连招、减速收敛到敌人）与本系统是同一份工作。合并策略：**保留本文件描述的状态层，吸收主线的表现与内容**。
+
+### 12.1 冲突处理
+
+| 文件 | 处理 | 说明 |
+| --- | --- | --- |
+| `CS_EnemyCharacter.h/.cpp` | 用本分支 | 删除 `NatureMarkRemaining` / `bIsSlowed` / `ApplySlowEffect` / `ApplyNatureMark` 等字段与方法，状态统一进组件；保留 `ApplyStun` 的击飞锁定实现，新增 `EndStun` 供组件调用 |
+| `CS_NatureCubeProjectile.h/.cpp` | 本分支 + 主子类内容 | 保留侧向喷毒（`SpawnSideSpray` / `UpdateSideSprayTransforms`）与瘴气样条；删除 `ApplyPoison` / `ApplySlow` / `AttachMarkEffect` / `ApplyTrailSlow` / `HandOffTrailToSlowField` |
+| `CS_TrailGroup.cpp` | 本分支 + 主子类内容 | 轨迹减速改调 `ElementComponent->ApplyStatus(Slow)`；激活后僵直改挂 `Conduct` 状态，避免直接 `ApplyStun` 后没人解锁 |
+| `CS_TrailSlowField.*` | 删除 | 减速已由状态组件统一，保留会成为第二个改速度的源头 |
+| `CS_LightningCubeProjectile.*` | 本分支 + 主子类内容 | 保留样条冲刺路径；删除 `ApplyStunIfNatureMarked`，雷+自然改由反应表处理 |
+| `BP_NatureCube` / `BP_LightningCube` | 取 main 版本 | 二进制无法合并；主线的特效接线更新，本系统参数在 C++ 有默认值 |
+
+### 12.2 合并后的行为差异
+
+- 轨迹僵直与方块命中僵直都走 `Status.Conduct`，时长分别由 `TrailStunDuration` 与状态表默认值决定（`ApplyStatus` 的 `DurationOverride`）。
+- 轨迹减速倍率取自 `DA_CS_StatusSet` 的 `Slow` 定义，`ACS_TrailGroup::TrailSlowRatio` 仅保留给蓝图兼容，不再参与计算。
+- 敌人的自然标记不再单独存在：自然属性挂上后由 `Status.Nature` 表达，雷命中时按反应表消耗并转成导电。
+
+### 12.3 合并后仍需验证
+
+1. 编辑器里打开 `BP_NatureCube` / `BP_LightningCube`，确认没有因为删除 `StunDuration`、`Poison*` 等属性而出现蓝图编译错误。
+2. `DA_CS_StatusSet` 在 main 上不存在，需重新执行 `CS_CreateStatusSet` 或直接使用组件内置默认值。
+3. 轨迹样条与两侧喷毒依赖 `_SplineVFX`、`___FlameThrowerDragonBreath` 两个新资源包，首次打开项目需要等资源导入完成。
+

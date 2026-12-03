@@ -34,22 +34,36 @@ ACS_FirePillarActor::ACS_FirePillarActor()
 	PillarFX->SetupAttachment(PillarRoot);
 	PillarFX->SetAutoActivate(false);
 
-	ApplyBoxLayout();
+	ApplyBoxLayout(0.f);
 	ApplyFXOrientation();
 }
 
-void ACS_FirePillarActor::ApplyBoxLayout()
+float ACS_FirePillarActor::GetGrownDamageLength() const
 {
-	const float HalfLength = FMath::Max(PillarLength, 1.f) * 0.5f;
+	if (DamageBoxGrowDuration <= 0.f)
+	{
+		return FMath::Max(PillarLength, 1.f);
+	}
+
+	const float Alpha = FMath::Clamp(GrowElapsed / DamageBoxGrowDuration, 0.f, 1.f);
+	// 平滑一点，前半段更短，减少刚出手就扫到近身。
+	const float SmoothAlpha = Alpha * Alpha;
+	return FMath::Max(PillarLength * SmoothAlpha, 1.f);
+}
+
+void ACS_FirePillarActor::ApplyBoxLayout(float CurrentLength)
+{
+	const float SafeLength = FMath::Max(CurrentLength, 1.f);
+	const float HalfLength = SafeLength * 0.5f;
 	DamageBox->SetBoxExtent(FVector(
 		HalfLength,
 		FMath::Max(PillarWidth, 1.f) * 0.5f,
 		FMath::Max(PillarHeight, 1.f) * 0.5f));
 }
 
-void ACS_FirePillarActor::ApplyDamageBoxFacing(float RootYaw, float BoxYaw)
+void ACS_FirePillarActor::ApplyDamageBoxFacing(float RootYaw, float BoxYaw, float CurrentLength)
 {
-	const float HalfLength = FMath::Max(PillarLength, 1.f) * 0.5f;
+	const float HalfLength = FMath::Max(CurrentLength, 1.f) * 0.5f;
 	// 相对根的偏角：根跟特效，盒可以慢一拍。
 	const float RelYaw = FMath::FindDeltaAngleDegrees(RootYaw, BoxYaw);
 	const FRotator RelRot(0.f, RelYaw, 0.f);
@@ -112,7 +126,9 @@ void ACS_FirePillarActor::BeginPlay()
 {
 	Super::BeginPlay();
 
-	ApplyBoxLayout();
+	GrowElapsed = 0.f;
+	ApplyBoxLayout(GetGrownDamageLength());
+	ApplyDamageBoxFacing(GetActorRotation().Yaw, GetActorRotation().Yaw, GetGrownDamageLength());
 
 	DamageBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxBeginOverlap);
 	DamageBox->OnComponentEndOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxEndOverlap);
@@ -139,7 +155,9 @@ void ACS_FirePillarActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void ACS_FirePillarActor::UpdatePlacement(const FVector& SocketLocation, const FVector& ForwardFlat, float DeltaSeconds)
 {
-	ApplyBoxLayout();
+	GrowElapsed += FMath::Max(DeltaSeconds, 0.f);
+	const float GrownLength = GetGrownDamageLength();
+	ApplyBoxLayout(GrownLength);
 	ApplyFXOrientation();
 
 	FVector Forward = ForwardFlat;
@@ -182,10 +200,10 @@ void ACS_FirePillarActor::UpdatePlacement(const FVector& SocketLocation, const F
 		}
 	}
 
-	// 根/特效：立刻跟敌人前方；伤害盒：单独按 DamageBoxTurnSpeed 追。
+	// 根/特效：立刻跟敌人前方；伤害盒：单独按 DamageBoxTurnSpeed 追，并按变长进度拉长。
 	const FVector RootLocation = SocketLocation + FVector(0.f, 0.f, HeightOffset);
 	SetActorLocationAndRotation(RootLocation, FRotator(0.f, TargetYaw, 0.f));
-	ApplyDamageBoxFacing(TargetYaw, CurrentYaw);
+	ApplyDamageBoxFacing(TargetYaw, CurrentYaw, GrownLength);
 }
 
 void ACS_FirePillarActor::OnDamageBoxBeginOverlap(

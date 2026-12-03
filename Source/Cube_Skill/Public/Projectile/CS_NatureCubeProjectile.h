@@ -64,39 +64,26 @@ protected:
 
 	// ========== 1. 飞行轨迹 ==========
 
-	/** 在方块当前位置留下一个轨迹标记（同时登记为减速源） */
+	/** 在方块当前位置留下一个轨迹标记 */
 	void SpawnTrailMark();
 
 	/**
-	 * 在该位置生成一个真正的路径点 Actor
+	 * 为单个路径点生成普通 Niagara 特效
 	 *
-	 * 与纯数据的 FTrailSlowPoint 并行存在：
-	 *   FTrailSlowPoint 负责减速判定（便宜）
-	 *   ACS_TrailMark   负责被方块检测与触发（有碰撞体和接口）
+	 * 用于绿色雾、吸收类等"每个点一个实例"的特效。
+	 */
+	void SpawnPointFX(const FVector& Location);
+
+	/**
+	 * 在该位置生成一个路径点 Actor
+	 *
+	 * 该点会登记到 ACS_TrailGroup，
+	 * 后续的减速、被雷电激活、激活后僵直全部由轨迹组统一处理。
 	 */
 	void SpawnTrailMarkActor(const FVector& Location, UNiagaraSystem* FX);
 
 	/** 取得（必要时创建）本颗方块所属的轨迹组 */
 	class ACS_TrailGroup* EnsureTrailGroup();
-
-	/**
-	 * 检测【所有存活轨迹标记】周围的敌人并减速
-	 *
-	 * 与旧实现的区别：旧版检测的是方块当前位置，导致"留下绿雾但雾不减速"；
-	 * 现在检测的是每个标记自己的世界坐标，绿雾才是真正的减速区域。
-	 */
-	void ApplyTrailSlow();
-
-	/** 清理已到期的轨迹标记（按时间到期的点从数组里摘掉） */
-	void RemoveExpiredTrailMarks();
-
-	/**
-	 * 把剩余未到期的绿雾交给独立的减速场接管
-	 *
-	 * 方块销毁后 Tick 会停，自身无法再检测范围；
-	 * 交给 ACS_TrailSlowField 后，地面上的雾能继续减速直到各自寿命结束。
-	 */
-	void HandOffTrailToSlowField();
 
 	// ========== 轨迹参数 ==========
 
@@ -116,23 +103,47 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
 	float TrailFXScale = 1.f;
 
-	/** 轨迹减速的生效半径（cm） */
+	/**
+	 * 轨迹特效的发射球面半径（cm）
+	 *
+	 * 瘴气特效的 User.Extent 是粒子发射的球形半径，
+	 * 太小会导致粒子挤在一点、几乎不可见。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "10.0", Units = "cm"))
+	float TrailFXExtent = 250.f;
+
+	/** 轨迹特效亮度（User._Brightness），默认值偏暗 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0"))
+	float TrailFXBrightness = 2.f;
+
+	/**
+	 * 是否使用样条特效（整条路径一个）
+	 *
+	 * 关闭（默认）：每个路径点生成一个 TrailFX，适合绿色雾等普通特效。
+	 * 开启：整条路径共用一个 TrailSplineVFXClass 样条特效，
+	 *       适合 Spline VFX 这类依赖样条数据接口的资源。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	bool bUseSplineTrail = false;
+
+	/**
+	 * 轨迹的样条特效蓝图
+	 *
+	 * 默认用 BP_SplineVFX_MiasmaBoil（瘴气）。
+	 * 仅当 bUseSplineTrail 开启时使用。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	TSubclassOf<AActor> TrailSplineVFXClass;
+
+	/** 轨迹减速的生效半径（cm），会传给轨迹组作为判定半径 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "1.0", Units = "cm"))
 	float TrailSlowRadius = 150.f;
 
-	/** 轨迹减速的检测间隔（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.05", Units = "s"))
-	float TrailSlowCheckInterval = 0.5f;
-
 	/**
-	 * 轨迹减速球的调试显示持续时间（秒）
+	 * 轨迹判定球的调试显示持续时间（秒）
 	 *
-	 * 为什么不能直接用 TrailSlowCheckInterval：
-	 * 轨迹检测是 0.5 秒一次的低频检测，若球的存活时间也只有 0.5 秒，
-	 * 就会在"刚好消失→下一帧重画"之间反复，画面上是闪烁的断续球。
-	 * 这里给一个明显大于检测间隔的值，让球在两次检测之间持续可见。
-	 *
-	 * 3 秒 = 覆盖约 6 次检测周期，飞行中始终稳定可见。
+	 * 轨迹组的检测是低频的，若球存活时间太短会闪烁断续，
+	 * 给一个明显大于检测间隔的值让球持续可见。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail|Debug", meta = (ClampMin = "0.05", Units = "s"))
 	float TrailDebugDrawDuration = 3.f;
@@ -161,6 +172,55 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Attack", meta = (ClampMin = "1.0", Units = "cm"))
 	float HalfSizeFallback = 50.f;
 
+	// ========== 左右两侧喷毒特效 ==========
+
+	/**
+	 * 两侧喷射的特效
+	 *
+	 * 默认用 FlameThrower 资源包里的 NS_Sprayer_Poison，
+	 * 分别挂在方块左右两个面上，朝外喷毒。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	TObjectPtr<UNiagaraSystem> SideSprayFX;
+
+	/** 是否启用两侧喷毒 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	bool bEnableSideSpray = true;
+
+	/** 喷毒特效的喷射距离（cm），对应 Niagara 的 User.Distance */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "1.0", Units = "cm"))
+	float SideSprayDistance = 200.f;
+
+	/** 喷毒特效的扩散角倍率（User._SpreadAngleScale），越大越散 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "0.0"))
+	float SideSpraySpread = 1.f;
+
+	/** 喷毒特效的整体缩放 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray", meta = (ClampMin = "0.01"))
+	float SideSprayScale = 1.f;
+
+	/**
+	 * 是否播放喷射自带的音效
+	 *
+	 * 关闭（默认）：方块飞行时不响，避免左右两个喷口同时出声太吵。
+	 * 开启：使用资源包里自带的毒液喷射音。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|SideSpray")
+	bool bSideSprayAudioEnabled = false;
+
+	/** 左右两侧的喷毒组件（由 BeginPlay 创建，随方块一起销毁） */
+	UPROPERTY()
+	TObjectPtr<class UNiagaraComponent> SideSprayLeftComp;
+
+	UPROPERTY()
+	TObjectPtr<class UNiagaraComponent> SideSprayRightComp;
+
+	/** 生成两侧喷毒特效 */
+	void SpawnSideSpray();
+
+	/** 每帧把两侧喷毒同步到方块当前的两个面上 */
+	void UpdateSideSprayTransforms();
+
 private:
 	/**
 	 * 本颗方块生成的轨迹组（弱引用）
@@ -170,35 +230,42 @@ private:
 	 */
 	TWeakObjectPtr<class ACS_TrailGroup> ActiveTrailGroup;
 
-	// ========== 轨迹减速点 ==========
+	/**
+	 * 当前生成的瘴气样条特效 Actor
+	 *
+	 * NS_Spline_MiasmaBoil 的每个发射器都绑定 MySpline 数据接口，
+	 * 没有样条就什么都不显示，所以只能"一条路径一个样条特效"，
+	 * 不能像普通特效那样每个点单独生成。
+	 */
+	TWeakObjectPtr<AActor> TrailSplineActor;
+
+	/** 本颗方块飞行经过的路径点（世界坐标），用于重建样条 */
+	TArray<FVector> TrailSplinePoints;
 
 	/**
-	 * 一个轨迹减速源（对应地面上的一团绿雾）
+	 * 瘴气样条是否已初始化
 	 *
-	 * 存位置 + 剩余寿命，而不是直接持有特效组件：
-	 * 减速判定只需要坐标，特效组件的销毁由定时器自己负责，
-	 * 两者解耦后，即使特效被提前回收，减速区域也不会跟着失效。
+	 * 只允许在第一次建样条时 ReinitializeSystem；
+	 * 之后每次新增点只 UpdateSpline，否则飞行中每秒会重建几十次模拟，
+	 * 粒子永远来不及积累，画面上一片空白。
 	 */
-	struct FTrailSlowPoint
-	{
-		/** 绿雾所在的世界坐标（减速判定球心） */
-		FVector Location = FVector::ZeroVector;
+	bool bTrailSplineInitialized = false;
 
-		/** 剩余存活时间（秒），减到 0 后从数组移除 */
-		float RemainingLife = 0.f;
-	};
+	/**
+	 * 把当前收集到的路径点写入瘴气样条
+	 *
+	 * 每次新增路径点后调用，让瘴气带随飞行逐渐延长。
+	 */
+	void UpdateTrailSpline();
 
-	/** 当前所有存活的轨迹减速点（按生成顺序追加，旧点先到期） */
-	TArray<FTrailSlowPoint> TrailSlowPoints;
+	/** 从默认蓝图生成瘴气样条 Actor（不存在时创建） */
+	AActor* EnsureTrailSplineActor();
 
 	/** 上次生成轨迹标记的位置，用于控制间距 */
 	FVector LastTrailLocation = FVector::ZeroVector;
 
 	/** 是否已经生成过第一个轨迹标记 */
 	bool bTrailStarted = false;
-
-	/** 轨迹减速检测的累计时间 */
-	float TrailSlowElapsed = 0.f;
 
 	/** 方块是否仍在飞行（回收后不再生成轨迹） */
 	bool bTrailActive = true;

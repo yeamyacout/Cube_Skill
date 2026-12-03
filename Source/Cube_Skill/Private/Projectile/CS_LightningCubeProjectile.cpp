@@ -6,6 +6,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Components/SplineComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
@@ -27,6 +28,10 @@ namespace
 	/** 蓝图未配置时兜底加载的默认特效资源路径 */
 	const TCHAR* const DefaultAuraFXPath     = TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Yellow.NS_Absorption_Yellow");
 	const TCHAR* const DefaultPathFXPath     = TEXT("/Game/GrimzaFX_simple_lightning/Particles/NS_Lightning_01b.NS_Lightning_01b");
+
+	/** 样条路径特效蓝图（Free Spline VFX 包） */
+	const TCHAR* const DefaultSplineVFXClassPath =
+		TEXT("/Game/_SplineVFX/_GenericSource/BP/BP_SplineVFX_ElectricLightning.BP_SplineVFX_ElectricLightning_C");
 	const TCHAR* const DefaultEnemyHitFXPath = TEXT("/Game/VFX/NS_EnemyHit_Lightning.NS_EnemyHit_Lightning");
 
 	/** 距离小于该值（cm）视为同一点，避免除零和退化扫掠 */
@@ -160,6 +165,177 @@ void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 	// 基类已完成范围扫描，这里只需处理「被扫到的这一个敌人」
 	ApplyElementalDamage(MakeElementHit(Enemy, LightningDamage, CSElementTags::Lightning()));
 	SpawnEnemyHitEffects(Enemy);
+
+	// 雷 + 自然 = 导电僵直：由属性组件的反应表处理，这里不再单独判断标记
+}
+
+
+void ACS_LightningCubeProjectile::SpawnSplinePathEffect(
+	const FVector& FromLocation, const FVector& FinalLocation, const FVector& DashDirection)
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// ---------- 1. 加载样条特效蓝图 ----------
+	// 这套资源是「蓝图 + 样条组件 + Niagara」的结构：
+	//   User.Extent 只是粒子发射半径，不是路径长度，
+	//   单纯 SpawnSystemAtLocation 一个 Niagara 组件是看不到路径效果的。
+	//   必须生成蓝图 Actor，再设置它的 SplineComponent 才能出完整路径。
+	UClass* SplineVFXClass = TeleportSplineVFXClass;
+	if (!SplineVFXClass)
+	{
+		SplineVFXClass = LoadClass<AActor>(nullptr, DefaultSplineVFXClassPath);
+	}
+
+	if (!SplineVFXClass)
+	{
+		// 蓝图缺失时退回旧的纯 Niagara 方案，至少保证有反馈
+		UNiagaraSystem* FallbackFX = TeleportPathFX;
+		if (!FallbackFX)
+		{
+			FallbackFX = LoadObject<UNiagaraSystem>(nullptr, DefaultPathFXPath);
+		}
+		if (FallbackFX)
+		{
+			UNiagaraComponent* Comp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				World, FallbackFX, FromLocation, DashDirection.Rotation(),
+				FVector(1.f), false, true);
+			ScheduleDestroyNiagara(World, Comp, TeleportPathFXDuration);
+		}
+		return;
+	}
+
+	// ---------- 2. 生成样条特效 Actor ----------
+	const FRotator SpawnRotation = DashDirection.Rotation();
+	const FVector SpawnLocation = FromLocation - DashDirection * TeleportPathFXEndPadding;
+
+	FActorSpawnParameters Params;
+	Params.Owner = this;
+	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
+
+	AActor* SplineActor = World->SpawnActor<AActor>(
+		SplineVFXClass, SpawnLocation, SpawnRotation, Params);
+
+	if (!SplineActor)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[冲刺样条] SpawnActor 失败"));
+		return;
+	}
+
+	// ---------- 3. 把冲刺路径写进样条 ----------
+	USplineComponent* SplineComp = SplineActor->FindComponentByClass<USplineComponent>();
+	UNiagaraComponent* NiagaraComp = SplineActor->FindComponentByClass<UNiagaraComponent>();
+
+	UE_LOG(LogTemp, Warning, TEXT("[冲刺样条] Actor=%s 样条=%s Niagara=%s 距离=%.1f"),
+		*SplineActor->GetName(),
+		SplineComp ? TEXT("有") : TEXT("无"),
+		NiagaraComp ? TEXT("有") : TEXT("无"),
+		FVector::Dist(FromLocation, FinalLocation));
+
+	if (!SplineComp)
+	{
+		// 蓝图不是预期的样条结构，直接销毁避免留下空 Actor
+		SplineActor->Destroy();
+		return;
+	}
+
+	const FVector SplineStart = FromLocation - DashDirection * TeleportPathFXEndPadding;
+	const FVector SplineEnd = FinalLocation + DashDirection * TeleportPathFXEndPadding;
+
+	// 用世界坐标重建样条：只保留起止两点，直线连接
+	SplineComp->ClearSplinePoints(/*bUpdateSpline=*/false);
+	SplineComp->AddSplinePoint(SplineStart, ESplineCoordinateSpace::World, /*bUpdateSpline=*/false);
+	SplineComp->AddSplinePoint(SplineEnd, ESplineCoordinateSpace::World, /*bUpdateSpline=*/false);
+
+	// 强制线性插值：直线冲刺不需要曲线，避免首尾出现弧度
+	const int32 LastPointIndex = SplineComp->GetNumberOfSplinePoints() - 1;
+	SplineComp->SetSplinePointType(0, ESplinePointType::Linear, /*bUpdateSpline=*/false);
+	if (LastPointIndex > 0)
+	{
+		SplineComp->SetSplinePointType(LastPointIndex, ESplinePointType::Linear, /*bUpdateSpline=*/false);
+	}
+
+	// 必须调用：样条数据变了要让 Niagara 那边的样条数据接口重新采样
+	SplineComp->UpdateSpline();
+
+	// 关键修复：显式把样条组件绑定到 Niagara 的样条数据接口。
+	// 蓝图里这个绑定是构造期完成的，但代码 Spawn 后若绑定未生效，
+	// Niagara 采样到的样条为空 → 粒子位置为 (0,0,0) → 表现为"黑色闪电"。
+	// 这里主动把 SplineComp 塞给所有名为 MySpline/Spline 的数据接口参数。
+	if (NiagaraComp)
+	{
+		const TArray<FName> SplineBindNames = {
+			TEXT("User.MySpline"), TEXT("User.Spline"),
+			TEXT("MySpline"), TEXT("Spline")
+		};
+		for (const FName& BindName : SplineBindNames)
+		{
+			NiagaraComp->SetNiagaraVariableObject(BindName.ToString(), SplineComp);
+		}
+	}
+
+	UE_LOG(LogTemp, Warning, TEXT("[冲刺样条] 已设置 %d 个点，长度=%.1f，终点=(%.0f,%.0f,%.0f)"),
+		SplineComp->GetNumberOfSplinePoints(),
+		SplineComp->GetSplineLength(),
+		SplineComp->GetLocationAtSplinePoint(LastPointIndex, ESplineCoordinateSpace::World).X,
+		SplineComp->GetLocationAtSplinePoint(LastPointIndex, ESplineCoordinateSpace::World).Y,
+		SplineComp->GetLocationAtSplinePoint(LastPointIndex, ESplineCoordinateSpace::World).Z);
+
+	// ---------- 4. 外观参数 ----------
+	if (NiagaraComp)
+	{
+		// 顺序很重要：
+		//   ① 先停掉模拟，避免用默认样条跑出畸形粒子
+		//   ② 设置外观参数
+		//   ③ Reinitialize 重新初始化（会重新读取样条数据接口）
+		//   ④ 再激活
+		NiagaraComp->Deactivate();
+		NiagaraComp->SetPaused(true);
+
+		// 整体缩放：影响特效 Actor 的世界尺寸
+		if (!FMath::IsNearlyEqual(TeleportSplineVFXScale, 1.f, 0.001f))
+		{
+			SplineActor->SetActorScale3D(FVector(TeleportSplineVFXScale));
+		}
+
+		NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Brightness"), TeleportSplineVFXBrightness);
+
+		// 0 表示不覆盖资产默认值
+		if (TeleportSplineVFXWidth > 0.f)
+		{
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Width"), TeleportSplineVFXWidth);
+		}
+		if (TeleportSplineVFXCount > 0.f)
+		{
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User.Count"), TeleportSplineVFXCount);
+		}
+
+		// 重新初始化：让所有发射器按当前样条重新采样
+		NiagaraComp->ReinitializeSystem();
+
+		// Reinitialize 会把 pause 状态一起重置，这里再明确恢复
+		NiagaraComp->SetPaused(false);
+		NiagaraComp->Activate(true);
+	}
+
+	// ---------- 5. 定时销毁 ----------
+	// 用 World 作 owner：方块先回收也不影响这个 Actor 的清理
+	TWeakObjectPtr<AActor> WeakSplineActor(SplineActor);
+	FTimerHandle Handle;
+	World->GetTimerManager().SetTimer(
+		Handle,
+		FTimerDelegate::CreateWeakLambda(World, [WeakSplineActor]()
+		{
+			if (AActor* Actor = WeakSplineActor.Get())
+			{
+				Actor->Destroy();
+			}
+		}),
+		TeleportPathFXDuration,
+		false);
 }
 
 
@@ -345,57 +521,10 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 
 	const float ActualDistance = FVector::Dist(FromLocation, FinalLocation);
 
-	// ---------- 3. 路径闪电特效（长度 = 实际冲刺距离）----------
-	UNiagaraSystem* PathFX = TeleportPathFX;
-	if (!PathFX)
+	// ---------- 3. 路径闪电特效（沿样条生成）----------
+	if (ActualDistance > MinValidDistance)
 	{
-		PathFX = LoadObject<UNiagaraSystem>(nullptr, DefaultPathFXPath);
-	}
-
-	if (PathFX && ActualDistance > MinValidDistance)
-	{
-		// 沿路径按间距连续生成，而不是只在起点放一个。
-		// 原因：NS_Lightning_01b 没有 PathLength/EndPoint 这类 User 参数，
-		// 单个组件不会自动拉长，只会原地播放（表现为"只有起点有闪电"）。
-		// 这里从起点前方一点点开始，一路铺到终点之后，拼出一条完整的路径。
-		const FRotator PathRotation = DashDirection.Rotation();
-
-		// 两端各外扩一点，避免首尾发虚
-		const float StartOffset = -TeleportPathFXEndPadding;
-		const float TotalLength = ActualDistance + TeleportPathFXEndPadding * 2.f;
-
-		const float Spacing = FMath::Max(TeleportPathFXSpacing, 10.f);
-		const int32 SegmentCount = FMath::Max(1, FMath::CeilToInt(TotalLength / Spacing));
-
-		for (int32 Index = 0; Index <= SegmentCount; ++Index)
-		{
-			// 均分，保证最后一个点正好落在终点外扩处
-			const float AlongDist = StartOffset + TotalLength * (static_cast<float>(Index) / SegmentCount);
-			const FVector FXLocation = FromLocation + DashDirection * AlongDist;
-
-			UNiagaraComponent* PathComp = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
-				World,
-				PathFX,
-				FXLocation,
-				PathRotation,
-				FVector(1.f),
-				/*bAutoDestroy=*/false,
-				/*bAutoActivate=*/true);
-
-			if (PathComp)
-			{
-				// 资产若没有这些 User 参数会被安全忽略（当前资产确实没有），
-				// 保留是为了以后换成支持拉伸的特效时能直接生效。
-				PathComp->SetNiagaraVariableFloat(TEXT("User.PathLength"), ActualDistance);
-				PathComp->SetNiagaraVariableVec3(TEXT("User.EndPoint"), FinalLocation);
-
-				PathComp->ReinitializeSystem();
-				PathComp->Activate(true);
-
-				// 用 World 作 owner 的定时器统一销毁，方块先被回收也不影响清理
-				ScheduleDestroyNiagara(World, PathComp, TeleportPathFXDuration);
-			}
-		}
+		SpawnSplinePathEffect(FromLocation, FinalLocation, DashDirection);
 	}
 
 	// ---------- 4. 路径上的敌人受伤 ----------

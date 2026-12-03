@@ -65,6 +65,16 @@ protected:
 	/** 把命中特效挂到敌人身上，并按配置设置大小、朝向、持续时间 */
 	void SpawnEnemyHitEffects(ACS_EnemyCharacter* Enemy);
 
+	/**
+	 * 生成冲刺路径的样条特效
+	 *
+	 * 这套资源是「蓝图 + SplineComponent + Niagara」结构，
+	 * Niagara 的 User.Extent 只是发射半径而非路径长度，
+	 * 因此必须生成蓝图 Actor 并设置其样条的两个端点。
+	 */
+	void SpawnSplinePathEffect(const FVector& FromLocation, const FVector& FinalLocation,
+		const FVector& DashDirection);
+
 	// ---------- 伤害 ----------
 
 	/**
@@ -173,9 +183,51 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight")
 	TObjectPtr<UNiagaraSystem> FlightAuraFX;
 
-	/** 冲刺路径闪电特效 */
+	/** 冲刺路径闪电特效（仅在样条蓝图缺失时作为兜底使用） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight")
 	TObjectPtr<UNiagaraSystem> TeleportPathFX;
+
+	/**
+	 * 样条特效的整体缩放倍数
+	 *
+	 * 控制生成的特效 Actor 的 WorldScale。
+	 * 1.0 = 原始大小；调大让闪电光束更粗更长（样条本身的长度不受影响）。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0.01"))
+	float TeleportSplineVFXScale = 1.f;
+
+	/**
+	 * 样条特效的宽度（User._Width）
+	 *
+	 * 光束的粗细。资产默认值偏细，调大可让闪电更粗更显眼。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0"))
+	float TeleportSplineVFXWidth = 0.f;
+
+	/**
+	 * 样条特效的亮度（User._Brightness）
+	 *
+	 * 1.0 = 资产默认。调高让闪电更亮更醒目。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0"))
+	float TeleportSplineVFXBrightness = 1.f;
+
+	/**
+	 * 样条特效的粒子数量倍率（User.Count）
+	 *
+	 * 调高可让光束更密实。0 = 不修改资产的默认值。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0"))
+	float TeleportSplineVFXCount = 0.f;
+
+	/**
+	 * 冲刺路径的样条特效蓝图
+	 *
+	 * 默认用 Free Spline VFX 包里的 BP_SplineVFX_ElectricLightning。
+	 * 该蓝图自带 SplineComponent，代码会把冲刺起止点写进它的样条。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight")
+	TSubclassOf<AActor> TeleportSplineVFXClass;
 
 	/** 冲刺路径闪电的持续时长（秒），到时自动销毁 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|Flight", meta = (ClampMin = "0.05", Units = "s"))

@@ -52,9 +52,10 @@ protected:
 
 	void ApplyTickDamage();
 	void StopDamageTimer();
-	void ApplyBoxLayout();
+	void ApplyBoxLayout(float CurrentLength);
 	/** 伤害盒相对根的朝向/偏移；RootYaw 为特效朝向，BoxYaw 为伤害朝向。 */
-	void ApplyDamageBoxFacing(float RootYaw, float BoxYaw);
+	void ApplyDamageBoxFacing(float RootYaw, float BoxYaw, float CurrentLength);
+	float GetGrownDamageLength() const;
 	void ApplyFXOrientation();
 	void ActivatePillarFX();
 	void RestartPillarFX();
@@ -129,6 +130,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirePillar|Damage", meta = (ClampMin = "0.0", Units = "deg/s", DisplayName = "伤害盒转向速度"))
 	float DamageBoxTurnSpeed = 90.f;
 
+	/**
+	 * 发射后伤害盒从 0 拉到满长所需秒数。
+	 * 避免火焰还没喷到人、满长盒子已经撞上。0 = 一开始就是满长。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirePillar|Damage", meta = (ClampMin = "0.0", Units = "s", DisplayName = "伤害盒变长时间"))
+	float DamageBoxGrowDuration = 0.45f;
+
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirePillar|Damage", meta = (ClampMin = "0.05"))
 	float TickInterval = 0.25f;
 
@@ -138,4 +146,5 @@ private:
 	bool bHasYaw = false;
 	float CurrentYaw = 0.f;
 	float DesiredYaw = 0.f;
+	float GrowElapsed = 0.f;
 };
