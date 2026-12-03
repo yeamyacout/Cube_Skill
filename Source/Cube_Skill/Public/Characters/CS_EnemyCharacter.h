@@ -32,6 +32,16 @@ public:
 	TObjectPtr<UCS_ElementComponent> ElementComponent;
 
 	/**
+	 * 孢子小怪的同时存活上限（全项目唯一的数字来源）
+	 *
+	 * 为什么集中在这一处：AnimationNotify 负责生成、召唤阵负责实际落怪、
+	 * BT 服务负责"满员就不播蒙太奇"，三层都要同一个值。
+	 * 以前三层各写一份 2，改任何一处都会被另一处挡住，表现为"改了没反应"。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Spore", meta = (ClampMin = "0"))
+	int32 SporeMaxMinions = 2;
+
+	/**
 	 * 开始"被击飞"状态
 	 *
 	 * 效果：
@@ -51,6 +61,22 @@ public:
 	/** 当前是否处于被击飞（不可移动）状态 */
 	UFUNCTION(BlueprintPure, Category = "CS|Combat")
 	bool IsBeingKnockedBack() const { return bIsKnockedBack; }
+
+	/**
+	 * 设置"出招/施法中"标记（霸体）
+	 *
+	 * 由 CS_BTTask_PlayMontage 在播放蒙太奇期间置位、播完/截断/中止时清除。
+	 * 受击能力读到这个标记后跳过受击蒙太奇，技能就不会被平A打断。
+	 *
+	 * 注意：这里只挡"受击动画"，不挡伤害，也不挡死亡 ——
+	 * 致死伤害在受击能力里排在最前面处理，优先级永远高于这个标记。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
+	void SetCastingSkill(bool bCasting) { bIsCastingSkill = bCasting; }
+
+	/** 当前是否处于出招/施法霸体状态 */
+	UFUNCTION(BlueprintPure, Category = "CS|Combat")
+	bool IsCastingSkill() const { return bIsCastingSkill; }
 
 	/**
 	 * 进入僵直（导电）
@@ -89,6 +115,9 @@ private:
 
 	/** 是否处于被击飞状态 */
 	bool bIsKnockedBack = false;
+
+	/** 是否处于出招/施法霸体状态，见 SetCastingSkill */
+	bool bIsCastingSkill = false;
 
 	/** 是否处于僵直状态（导电） */
 	bool bIsStunned = false;
