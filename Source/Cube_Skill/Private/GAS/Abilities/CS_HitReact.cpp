@@ -8,6 +8,7 @@
 #include "Components/CapsuleComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/SkeletalMeshComponent.h"
+#include "Characters/CS_EnemyCharacter.h"
 #include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
@@ -52,7 +53,7 @@ void UCS_HitReact::EndAbility(const FGameplayAbilitySpecHandle Handle, const FGa
 	Super::EndAbility(Handle, ActorInfo, ActivationInfo, bReplicateEndAbility, bWasCancelled);
 }
 
-/** 血量下降且未致死、受击蒙太奇未在播放时，播放受击蒙太奇。血量到 0 时改为死亡。 */
+/** 血量下降且未致死、不在出招霸体中、受击蒙太奇未在播放时，播放受击蒙太奇。血量到 0 时改为死亡。 */
 void UCS_HitReact::HandleHealthChanged(float CurrentHealth, float MaxHealth, float Delta)
 {
 	(void)MaxHealth;
@@ -69,13 +70,24 @@ void UCS_HitReact::HandleHealthChanged(float CurrentHealth, float MaxHealth, flo
 		return;
 	}
 
+	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
+	ACharacter* Character = ActorInfo ? Cast<ACharacter>(ActorInfo->AvatarActor.Get()) : nullptr;
+
+	// 出招/施法期间霸体：跳过受击蒙太奇，技能就能播完。
+	// 只跳过动画，伤害在上面已经结算过了；致死的情况更早 return 了，死亡永远优先。
+	if (const ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Character))
+	{
+		if (Enemy->IsCastingSkill())
+		{
+			return;
+		}
+	}
+
 	if (!IsValid(HitReactMontage))
 	{
 		return;
 	}
 
-	const FGameplayAbilityActorInfo* ActorInfo = GetCurrentActorInfo();
-	ACharacter* Character = ActorInfo ? Cast<ACharacter>(ActorInfo->AvatarActor.Get()) : nullptr;
 	USkeletalMeshComponent* Mesh = Character ? Character->GetMesh() : nullptr;
 	UAnimInstance* AnimInstance = Mesh ? Mesh->GetAnimInstance() : nullptr;
 	if (!AnimInstance || AnimInstance->Montage_IsPlaying(HitReactMontage))
@@ -137,7 +149,6 @@ void UCS_HitReact::HandleDeath()
 	}
 	if (IsValid(DeathMontage))
 	{
-		DeathAvatar = Character;
 		Character->PlayAnimMontage(DeathMontage);
 		if (UAnimInstance* DeathAnim = Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr)
 		{
@@ -146,11 +157,19 @@ void UCS_HitReact::HandleDeath()
 			{
 				MontageInstance->bEnableAutoBlendOut = true;
 			}
-			FOnMontageBlendingOutStarted BlendOutDelegate;
-			BlendOutDelegate.BindUObject(this, &UCS_HitReact::HandleDeathMontageEnded);
-			DeathAnim->Montage_SetBlendingOutDelegate(BlendOutDelegate, DeathMontage);
 		}
 	}
+
+	// 用 SetLifeSpan 统一收尸，不在蒙太奇回调里 Destroy()。
+	//
+	// 为什么必须改掉原来的"BlendingOut 回调里 Destroy"：
+	//   停止 PIE 时蒙太奇会被强制打断，回调照样触发（bInterrupted=true），
+	//   此时 Actor 已经在世界拆除流程里被注销，再 Destroy 一次就会对
+	//   已注销的组件二次调用 OnUnregister，触发引擎断言 check(bRegistered)。
+	// 交给 SetLifeSpan 后，销毁由引擎统一调度：
+	//   世界拆除时计时器自动失效（不会二次销毁），
+	//   没配死亡蒙太奇的敌人也能按时清掉（不会永久残留）。
+	Character->SetLifeSpan(DeadBodyLifetime);
 
 	if (!IsValid(DeathParticle))
 	{
@@ -166,20 +185,6 @@ void UCS_HitReact::HandleDeath()
 		true,
 		EPSCPoolMethod::None,
 		true);
-}
-
-/** 死亡蒙太奇播完后销毁敌人。粒子已经单独生成，不会跟着消失。 */
-void UCS_HitReact::HandleDeathMontageEnded(UAnimMontage* Montage, bool bInterrupted)
-{
-	(void)Montage;
-	(void)bInterrupted;
-
-	AActor* Avatar = DeathAvatar.Get();
-	DeathAvatar = nullptr;
-	if (IsValid(Avatar))
-	{
-		Avatar->Destroy();
-	}
 }
 
 /** 从生命组件上卸掉血量变化监听。 */

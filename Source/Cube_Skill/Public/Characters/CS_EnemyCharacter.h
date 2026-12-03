@@ -58,6 +58,22 @@ public:
 	bool IsBeingKnockedBack() const { return bIsKnockedBack; }
 
 	/**
+	 * 设置"出招/施法中"标记（霸体）
+	 *
+	 * 由 CS_BTTask_PlayMontage 在播放蒙太奇期间置位、结束或中止时清除。
+	 * 受击能力读到这个标记后跳过受击蒙太奇，技能就不会被平A打断。
+	 *
+	 * 注意：这里只挡"受击动画"，不挡伤害，也不挡死亡 ——
+	 * 致死伤害在受击能力里排在最前面处理，优先级永远高于这个标记。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
+	void SetCastingSkill(bool bCasting) { bIsCastingSkill = bCasting; }
+
+	/** 当前是否处于出招/施法霸体状态 */
+	UFUNCTION(BlueprintPure, Category = "CS|Combat")
+	bool IsCastingSkill() const { return bIsCastingSkill; }
+
+	/**
 	 * 施加"自然标记"（自然方块命中时调用）
 	 *
 	 * 标记只是状态记录，本身不产生效果；
@@ -145,6 +161,9 @@ private:
 
 	/** 是否处于被击飞状态 */
 	bool bIsKnockedBack = false;
+
+	/** 是否处于出招/施法霸体状态，见 SetCastingSkill */
+	bool bIsCastingSkill = false;
 
 	// ---------- 自然标记 ----------
 
