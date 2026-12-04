@@ -22,7 +22,9 @@ ACS_StagePortal::ACS_StagePortal()
 {
 	// 需要 Tick：激活后要靠它维持特效循环播放
 	PrimaryActorTick.bCanEverTick = true;
-	PrimaryActorTick.bStartWithTickEnabled = false;
+	// 必须一开始就 Tick：光圈要靠每帧查询"BOSS 是否已被击杀"来决定显示，
+	// 只在激活后才开 Tick 的话，未激活时永远查不到记录，也就永远不会亮。
+	PrimaryActorTick.bStartWithTickEnabled = true;
 
 	// 触发范围作为根：摆位置时直接拖这个球
 	TriggerVolume = CreateDefaultSubobject<USphereComponent>(TEXT("TriggerVolume"));
@@ -77,6 +79,10 @@ void ACS_StagePortal::BeginPlay()
 	// 绑定 BOSS 的死亡事件
 	if (BossActor)
 	{
+		// 记住 BOSS 的类：敌人会在玩家死亡时被销毁重建，
+		// 保存类才能在之后按类找回新的那只。
+		BossClassCache = BossActor->GetClass();
+
 		if (UCS_HealthComponent* Health = BossActor->FindComponentByClass<UCS_HealthComponent>())
 		{
 			Health->OnDeath.AddDynamic(this, &ACS_StagePortal::HandleBossDeath);
@@ -118,6 +124,23 @@ void ACS_StagePortal::AutoFindBoss()
 		return;
 	}
 
+	// 优先按已知的 BOSS 类查找，避免误绑到小怪身上。
+	// 场景里可能有十几个 BP_EnemyCharacter 小怪，随便取第一个会绑错。
+	if (BossClassCache)
+	{
+		TArray<AActor*> SameClassEnemies;
+		UGameplayStatics::GetAllActorsOfClass(World, BossClassCache, SameClassEnemies);
+
+		if (SameClassEnemies.Num() > 0)
+		{
+			BossActor = Cast<ACS_EnemyCharacter>(SameClassEnemies[0]);
+			UE_LOG(LogTemp, Log, TEXT("[关卡出口] 按类找到 BOSS: %s（同类共 %d 个）"),
+				BossActor ? *BossActor->GetName() : TEXT("None"), SameClassEnemies.Num());
+			return;
+		}
+	}
+
+	// 完全没有类信息时才退回"随便找一个"
 	TArray<AActor*> FoundEnemies;
 	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyCharacter::StaticClass(), FoundEnemies);
 
@@ -134,6 +157,21 @@ void ACS_StagePortal::HandleBossDeath(AActor* DamageCauser)
 {
 	UE_LOG(LogTemp, Log, TEXT("[关卡出口] BOSS 已死亡（击杀者: %s），激活光圈"),
 		DamageCauser ? *DamageCauser->GetName() : TEXT("未知"));
+
+	// 立刻把 BOSS 标记为"已永久击杀"，这样之后玩家无论怎么死，
+	// 光圈都不会再被重置，BOSS 也不会再刷回来。
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (IsValid(BossActor))
+		{
+			BossClassCache = BossActor->GetClass();
+		}
+
+		if (BossClassCache)
+		{
+			GI->MarkEnemyKilled(BossClassCache);
+		}
+	}
 
 	ActivatePortal();
 }
@@ -187,7 +225,8 @@ void ACS_StagePortal::ActivatePortal()
 		}
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[关卡出口] 光圈已激活，目标关卡：%s"),
+	UE_LOG(LogTemp, Log, TEXT("[关卡出口] 光圈已激活，位置 %s，目标关卡：%s"),
+		*GetActorLocation().ToCompactString(),
 		NextLevelName.IsEmpty() ? TEXT("（未设置，作为最后一关）") : *NextLevelName);
 }
 
@@ -196,7 +235,133 @@ void ACS_StagePortal::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	EnsureBossBinding();
 	MaintainPortalFX(DeltaSeconds);
+}
+
+
+void ACS_StagePortal::EnsureBossBinding()
+{
+	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+	if (!GI)
+	{
+		return;
+	}
+
+	// 第一次运行时确定本关的 BOSS 类（按实例上拖的 BossActor，或自动找）
+	if (!BossClassCache)
+	{
+		RefreshBossClassFromScene();
+		if (!BossClassCache)
+		{
+			return;   // 场景里还没有敌人（加载中），下一帧再试
+		}
+	}
+
+	// ---------- 核心：每帧只查"击杀记录"，不依赖事件绑定 ----------
+	// 之前靠 HealthComponent->OnDeath 绑定，但敌人会在玩家死亡时被销毁重建，
+	// 旧绑定跟着对象一起消失，新 BOSS 死亡时光圈收不到通知。
+	// 改成查记录后就没有这个脆弱的依赖了：
+	// 不管哪只 BOSS 死、死了几次、重建过几次，只看"这个类被击杀过没有"。
+	const bool bBossKilled = GI->IsEnemyKilled(BossClassCache);
+
+	if (bBossKilled)
+	{
+		if (!bPortalActive)
+		{
+			UE_LOG(LogTemp, Log, TEXT("[关卡出口] 查到 BOSS 已被击败，激活光圈"));
+			ActivatePortal();
+		}
+		return;
+	}
+
+	// BOSS 还没被打死：光圈保持隐藏（玩家死在 BOSS 手上时要重新打一遍）
+	if (bPortalActive)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[关卡出口] BOSS 尚未被击败，光圈复位为隐藏"));
+		DeactivatePortal();
+	}
+}
+
+
+void ACS_StagePortal::RefreshBossClassFromScene()
+{
+	// 优先用实例上拖入的 BossActor
+	if (IsValid(BossActor))
+	{
+		BossClassCache = BossActor->GetClass();
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// 没指定就按"独一份"来猜：初始快照里只出现一次的类当作 BOSS
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->HasLevelEnemyInitStates())
+		{
+			TMap<UClass*, int32> ClassCounts;
+			for (const FCSLevelEnemyInitState& Init : GI->GetLevelEnemyInitStates())
+			{
+				UClass* InitClass = Init.EnemyClass ? Init.EnemyClass.Get() : nullptr;
+				if (InitClass)
+				{
+					ClassCounts.FindOrAdd(InitClass)++;
+				}
+			}
+
+			for (const TPair<UClass*, int32>& Pair : ClassCounts)
+			{
+				if (Pair.Value == 1)
+				{
+					BossClassCache = Pair.Key;
+					UE_LOG(LogTemp, Log, TEXT("[关卡出口] 按独一份规则确定 BOSS 类: %s"),
+						*Pair.Key->GetName());
+					return;
+				}
+			}
+		}
+	}
+
+	// 最后兜底：随便找场景里第一个敌人
+	TArray<AActor*> FoundEnemies;
+	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+	if (FoundEnemies.Num() > 0)
+	{
+		BossClassCache = FoundEnemies[0]->GetClass();
+		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 兜底取第一个敌人的类作为 BOSS: %s"),
+			*BossClassCache->GetName());
+	}
+}
+
+
+void ACS_StagePortal::DeactivatePortal()
+{
+	if (!bPortalActive)
+	{
+		return;
+	}
+
+	bPortalActive = false;
+
+	// 回到隐藏状态：BOSS 还活着时玩家不该看到出口
+	if (bHideWhenInactive)
+	{
+		SetActorHiddenInGame(true);
+		if (TriggerVolume)
+		{
+			TriggerVolume->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		}
+	}
+
+	if (PortalFXComp)
+	{
+		PortalFXComp->Deactivate();
+	}
 }
 
 

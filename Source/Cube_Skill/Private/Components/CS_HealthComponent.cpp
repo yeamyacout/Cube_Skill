@@ -3,6 +3,11 @@
 
 #include "Components/CS_HealthComponent.h"
 
+// 敌人死亡时要往 GameInstance 记一笔"这个类被打死过"
+#include "Player/CS_GameInstance.h"
+// 需要判断 Owner 是不是敌人（玩家也有 HealthComponent，不能一起记）
+#include "Characters/CS_EnemyCharacter.h"
+
 // AActor：需要访问 GetOwner()
 #include "GameFramework/Actor.h"
 
@@ -392,6 +397,24 @@ void UCS_HealthComponent::HandleDeath(AActor* DamageCauser)
 
 	// 死亡后不再需要每帧回血计算
 	SetComponentTickEnabled(false);
+
+	// 记录"这个类已经被打死过"。
+	// 放在这里是因为这是所有死亡路径的必经之地，
+	// 比在外面给每只敌人单独绑事件可靠得多——
+	// 敌人被销毁重建后，外层绑的事件会跟着旧对象一起消失。
+	//
+	// 注意：必须只记录敌人。玩家也挂着 HealthComponent，
+	// 不排除的话玩家一死亡就会被记成"已击杀"，干扰后续判断。
+	if (AActor* Owner = GetOwner())
+	{
+		if (Owner->IsA<ACS_EnemyCharacter>())
+		{
+			if (UCS_GameInstance* GI = GetWorld() ? GetWorld()->GetGameInstance<UCS_GameInstance>() : nullptr)
+			{
+				GI->MarkEnemyKilled(Owner->GetClass());
+			}
+		}
+	}
 
 	// 广播死亡事件，交由外部处理后续（死亡动画、销毁、掉落等）
 	OnDeath.Broadcast(DamageCauser);

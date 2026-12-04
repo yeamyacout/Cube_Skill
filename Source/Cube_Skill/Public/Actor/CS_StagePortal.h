@@ -70,6 +70,21 @@ protected:
 	/** 自动查找场景里的 BOSS（BossActor 未指定时使用） */
 	void AutoFindBoss();
 
+	/**
+	 * 每帧检查 BOSS 状态并同步光圈
+	 *
+	 * 改用"查击杀记录"而不是监听 BOSS 的 OnDeath：
+	 * 敌人会在玩家死亡时被销毁重建，事件绑定跟着旧对象一起没了，
+	 * 新 BOSS 死亡时光圈收不到通知。查记录则不受对象重建影响。
+	 */
+	void EnsureBossBinding();
+
+	/** 从场景推断本关的 BOSS 类（实例上拖的 > 独一份规则 > 随便找一个） */
+	void RefreshBossClassFromScene();
+
+	/** 把光圈复位成未激活（隐藏 + 关闭触发） */
+	void DeactivatePortal();
+
 	// ---------- 组件 ----------
 
 	/** 触发范围：玩家进入这里就切场景 */
@@ -90,10 +105,22 @@ protected:
 	 * 本关的 BOSS
 	 *
 	 * 在关卡里把 BOSS 拖到这个字段上。
-	 * 留空时 BeginPlay 会自动找场景里的 ACS_EnemyCharacter 作为 BOSS。
+	 * 留空时 BeginPlay 会自动找场景里的敌人作为 BOSS。
+	 *
+	 * 注意：敌人会在玩家死亡时被整体销毁重建，
+	 * 这个指针会失效，运行时靠 BossClassCache 重新找回新的实例。
 	 */
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|Portal")
 	TObjectPtr<ACS_EnemyCharacter> BossActor;
+
+	/**
+	 * BOSS 的类（运行时缓存，用于重建后找回新实例）
+	 *
+	 * 敌人被销毁重建后，按这个类在场景里重新找最新的那只，
+	 * 不然光圈还绑在已经销毁的对象上，第二次击杀 BOSS 不会生效。
+	 */
+	UPROPERTY()
+	TSubclassOf<ACS_EnemyCharacter> BossClassCache;
 
 	/**
 	 * 下一关的关卡名

@@ -118,25 +118,37 @@ void ACS_BossCheckpoint::SaveCheckpoint(AActor* PlayerActor)
 		Data.UnlockedCubeClasses = PC->GetSwitchableProjectiles();
 	}
 
-	// 本场 Boss：死亡后要满血复位到出生点
-	if (BossActor)
+	// 魂类做法：存档点会把整张图的小怪都刷回来，不只刷 Boss。
+	// 所以先收进场景里所有敌人，BossActor 若已在其中自然包含。
 	{
-		FCSCheckpointEnemySnapshot Snapshot;
-		Snapshot.EnemyPath = FSoftObjectPath(BossActor.Get());
-		Snapshot.SpawnLocation = BossActor->GetSpawnLocationCached();
-		Snapshot.SpawnRotation = BossActor->GetSpawnRotationCached();
+		TArray<AActor*> FoundEnemies;
+		UGameplayStatics::GetAllActorsOfClass(GetWorld(), ACS_EnemyCharacter::StaticClass(), FoundEnemies);
 
-		// 记录存档瞬间 Boss 是否还活着：
-		// 已击杀的 Boss 不该在玩家下次死亡时又刷回来
-		if (UCS_HealthComponent* BossHealth = BossActor->FindComponentByClass<UCS_HealthComponent>())
+		for (AActor* EnemyActor : FoundEnemies)
 		{
-			Snapshot.bWasAlive = !BossHealth->IsDead();
+			ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(EnemyActor);
+			if (!IsValid(Enemy))
+			{
+				continue;
+			}
+
+			FCSCheckpointEnemySnapshot Snapshot;
+			Snapshot.EnemyPath = FSoftObjectPath(Enemy);
+			Snapshot.EnemyClass = Enemy->GetClass();
+			Snapshot.SpawnLocation = Enemy->GetSpawnLocationCached();
+			Snapshot.SpawnRotation = Enemy->GetSpawnRotationCached();
+
+			// 默认按存活处理；血量组件尚未初始化时不能误判成尸体
+			Snapshot.bWasAlive = true;
+			if (UCS_HealthComponent* H = Enemy->FindComponentByClass<UCS_HealthComponent>())
+			{
+				Snapshot.bWasAlive = !H->IsDead();
+			}
+
+			Data.EnemiesToReset.Add(Snapshot);
 		}
 
-		Data.EnemiesToReset.Add(Snapshot);
-
-		UE_LOG(LogTemp, Log, TEXT("[Boss存档点] Boss %s 存档时%s"),
-			*BossActor->GetName(), Snapshot.bWasAlive ? TEXT("存活") : TEXT("已死亡（不会复活）"));
+		UE_LOG(LogTemp, Log, TEXT("[Boss存档点] 收集到 %d 个敌人（含 Boss）"), FoundEnemies.Num());
 	}
 
 	GI->SaveCheckpoint(Data);

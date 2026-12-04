@@ -33,6 +33,9 @@ void ACS_CheckpointManager::BeginPlay()
 	GetWorldTimerManager().SetTimerForNextTick([this]()
 	{
 		BindPlayer();
+		CaptureLevelEnemyStates();
+		BindEnemyDeathEvents();
+		RestorePlayerIfRespawning();
 	});
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] %s 就绪（敌人名单由各读档点各自配置）"), *GetName());
@@ -47,6 +50,125 @@ void ACS_CheckpointManager::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+
+void ACS_CheckpointManager::CaptureLevelEnemyStates()
+{
+	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+	if (!GI)
+	{
+		return;
+	}
+
+	// 已经有记录了就不覆盖：这份数据代表"刚进关卡"的状态，
+	// 只有在换关卡时才会被清空重采。
+	if (GI->HasLevelEnemyInitStates())
+	{
+		UE_LOG(LogTemp, Log, TEXT("[复活管理] 已有 %d 个敌人的初始状态，沿用"),
+			GI->GetLevelEnemyInitStates().Num());
+		return;
+	}
+
+	TArray<AActor*> FoundEnemies;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+
+	TArray<FCSLevelEnemyInitState> States;
+	States.Reserve(FoundEnemies.Num());
+
+	for (AActor* Actor : FoundEnemies)
+	{
+		ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Actor);
+		if (!IsValid(Enemy))
+		{
+			continue;
+		}
+
+		FCSLevelEnemyInitState State;
+		State.EnemyClass = Enemy->GetClass();
+		State.Location = Enemy->GetActorLocation();
+		State.Rotation = Enemy->GetActorRotation();
+		State.EnemyPath = FSoftObjectPath(Enemy);
+		States.Add(State);
+	}
+
+	GI->CaptureLevelEnemyInitStates(States);
+}
+
+
+void ACS_CheckpointManager::BindEnemyDeathEvents()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	TArray<AActor*> FoundEnemies;
+	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+
+	// OnDeath 是动态委托，不支持带上下文的 lambda。
+	// 这里的做法：把"当前需要记录击杀"的敌人列表存起来，
+	// 由一个不带上下文的回调根据"谁的血量归零"来判定——
+	// 具体见 ResetEnemies 里"扫描整个场景"的实现。
+	//
+	// 因此不需要逐个绑定，死亡状态直接查血量为 0 即可。
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 场景内 %d 个敌人将参与复活重建"), FoundEnemies.Num());
+}
+
+
+void ACS_CheckpointManager::RestorePlayerIfRespawning()
+{
+	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+	if (!GI)
+	{
+		return;
+	}
+
+	// 只有"因死亡而重载"的情况才需要搬玩家
+	if (!GI->ConsumePendingRespawn())
+	{
+		return;
+	}
+
+	if (!GI->HasCheckpoint())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[复活管理] 重载后没有读档点数据，玩家留在出生点"));
+		return;
+	}
+
+	APawn* Pawn = PlayerPawn.IsValid() ? PlayerPawn.Get() : UGameplayStatics::GetPlayerPawn(this, 0);
+	if (!Pawn)
+	{
+		return;
+	}
+
+	const FCSCheckpointData& Data = GI->GetCheckpoint();
+
+	Pawn->SetActorLocationAndRotation(Data.PlayerLocation, Data.PlayerRotation,
+		/*bSweep=*/false, nullptr, ETeleportType::TeleportPhysics);
+
+	// 清掉出生时带的速度
+	if (ACharacter* Char = Cast<ACharacter>(Pawn))
+	{
+		if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
+		{
+			Move->StopMovementImmediately();
+		}
+	}
+
+	// 血量按读档点恢复（重载后是满血，这里再做一次保证一致）
+	if (UCS_HealthComponent* Health = Pawn->FindComponentByClass<UCS_HealthComponent>())
+	{
+		Health->ResetHealth();
+		if (Data.PlayerHealth > 0.f && Data.PlayerHealth < Health->GetMaxHealth())
+		{
+			Health->SetHealth(Data.PlayerHealth);
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 重载完成，玩家已放回读档点 %s"),
+		*Data.PlayerLocation.ToCompactString());
 }
 
 
@@ -235,6 +357,39 @@ void ACS_CheckpointManager::StartRespawnSequence()
 			}
 
 			Fallback.PlayerHealth = 1.f;
+
+			// 兜底也要复位敌人：魂类规则是死亡后所有小怪都刷回来，
+			// 跟玩家是否摸过存档点无关。
+			// 不收集的话这里敌人列表为空，复活后地图上会一片死寂。
+			{
+				TArray<AActor*> FoundEnemies;
+				UGameplayStatics::GetAllActorsOfClass(
+					GetWorld(), ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+
+				for (AActor* EnemyActor : FoundEnemies)
+				{
+					ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(EnemyActor);
+					if (!IsValid(Enemy))
+					{
+						continue;
+					}
+
+					FCSCheckpointEnemySnapshot Snapshot;
+					Snapshot.EnemyPath = FSoftObjectPath(Enemy);
+			Snapshot.EnemyClass = Enemy->GetClass();
+					Snapshot.SpawnLocation = Enemy->GetSpawnLocationCached();
+					Snapshot.SpawnRotation = Enemy->GetSpawnRotationCached();
+
+					// 兜底场景下不区分敌人生死，一律按"要复活"处理：
+					// 玩家没存档就死了，本来也没有可信的击杀记录。
+					Snapshot.bWasAlive = true;
+
+					Fallback.EnemiesToReset.Add(Snapshot);
+				}
+
+				UE_LOG(LogTemp, Log, TEXT("[复活管理] 兜底复活，收集到 %d 个敌人"), FoundEnemies.Num());
+			}
+
 			GI->SaveCheckpoint(Fallback);
 
 			UE_LOG(LogTemp, Warning,
@@ -249,6 +404,8 @@ void ACS_CheckpointManager::StartRespawnSequence()
 		}
 	}
 
+	// 不重载世界：只把敌人整体重建（见 ResetEnemies），
+	// 地形、机关、空气墙都保持原样，没有加载黑屏。
 	bRespawning = true;
 	Phase = ERespawnPhase::FadeOut;
 	RespawnTimer = FMath::Max(FadeOutDuration, 0.1f);
@@ -259,6 +416,8 @@ void ACS_CheckpointManager::StartRespawnSequence()
 		PC->ClientSetCameraFade(true, FColor::Black,
 			FVector2D(0.f, FadeOutDuration), false, /*bHoldWhenFinished=*/true);
 	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 开始复活流程（黑屏 %.2fs）"), FadeOutDuration);
 }
 
 
@@ -382,49 +541,189 @@ void ACS_CheckpointManager::ExecuteRespawn()
 void ACS_CheckpointManager::ResetEnemies()
 {
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
-	if (!GI || !GI->HasCheckpoint())
+	if (!GI)
 	{
 		return;
 	}
 
-	const FCSCheckpointData& Data = GI->GetCheckpoint();
+	// ---------- 1. 先记下场景里现有的所有敌人 ----------
+	TArray<AActor*> ExistingEnemies;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), ACS_EnemyCharacter::StaticClass(), ExistingEnemies);
 
-	int32 ResetCount = 0;
-
-	for (const FCSCheckpointEnemySnapshot& Snapshot : Data.EnemiesToReset)
+	// 判断某个类是不是 BOSS：初始快照里只出现一次的就是。
+	// 魂类规则——BOSS 死了不再回来，小怪才会随玩家死亡重刷。
+	// 用出现次数判断而不是手动给 BOSS 打标签，不同关卡不用额外配置。
+	auto IsBOSSClass = [&GI](UClass* InClass) -> bool
 	{
-		if (Snapshot.EnemyPath.IsNull())
+		if (!GI->HasLevelEnemyInitStates() || !InClass)
 		{
-			continue;
+			return false;
 		}
 
-		// 存档时已经死掉的敌人不再复活。
-		// 否则会出现"打完 Boss 跑去别处送死，回来 Boss 又刷回来了"。
-		if (!Snapshot.bWasAlive)
+		int32 Count = 0;
+		for (const FCSLevelEnemyInitState& Init : GI->GetLevelEnemyInitStates())
 		{
-			UE_LOG(LogTemp, Log, TEXT("[复活管理] 跳过已击杀的敌人: %s"),
-				*Snapshot.EnemyPath.GetAssetName());
-			continue;
+			if (Init.EnemyClass && Init.EnemyClass.Get() == InClass)
+			{
+				Count++;
+			}
 		}
+		return Count == 1;
+	};
 
-		// 软引用定位敌人：关卡里的 Actor 路径稳定，不依赖指针
-		UObject* Resolved = Snapshot.EnemyPath.ResolveObject();
-		ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Resolved);
+	// ---------- 2. 先记录"哪些 BOSS 已经死了" ----------
+	// 必须在建立重建清单之前做：这份记录决定后面要不要重建该 BOSS。
+	// 顺序搞反的话，Plans 里会包含已死的 BOSS，重建时又把它刷回来。
+	for (AActor* EnemyActor : ExistingEnemies)
+	{
+		ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(EnemyActor);
 		if (!IsValid(Enemy))
 		{
 			continue;
 		}
 
-		// 交付给敌人自己处理：复位位置 + 回血 + 恢复 AI
-		// 只在这里 SetActorLocation + ResetHealth 是不够的，
-		// 击退时停掉的行为树不会自己恢复，敌人会站着不动。
-		Enemy->ReviveEnemy(Snapshot.SpawnLocation, Snapshot.SpawnRotation);
+		UClass* EnemyClass = Enemy->GetClass();
+		if (!IsBOSSClass(EnemyClass))
+		{
+			continue;   // 小怪死了照常重刷
+		}
 
-		ResetCount++;
+		if (UCS_HealthComponent* Health = Enemy->FindComponentByClass<UCS_HealthComponent>())
+		{
+			if (Health->IsDead())
+			{
+				GI->MarkEnemyKilled(EnemyClass);
+				UE_LOG(LogTemp, Log, TEXT("[复活管理] BOSS %s 已死亡，标记为不复活"), *Enemy->GetName());
+			}
+		}
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已复位敌人 %d / %d 个"),
-		ResetCount, Data.EnemiesToReset.Num());
+	// ---------- 3. 建立重建清单 ----------
+	// 优先用【关卡刚加载时】记录的初始快照，它才代表"真正刚进关卡"的状态。
+	// 没有快照时退回存档点采集的名单。
+	struct FSpawnPlan
+	{
+		UClass* Class = nullptr;
+		FVector Location = FVector::ZeroVector;
+		FRotator Rotation = FRotator::ZeroRotator;
+	};
+
+	TArray<FSpawnPlan> Plans;
+
+	if (GI->HasLevelEnemyInitStates())
+	{
+		// 存档点里记录的"当时是否存活"是判断 BOSS 要不要复活的依据：
+		// 玩家在存档点存档时 BOSS 还活着 -> 死亡复活时 BOSS 也要满血回来；
+		// 存档时 BOSS 已经被打死 -> 不再复活。
+		const FCSCheckpointData& CheckpointData = GI->GetCheckpoint();
+
+		for (const FCSLevelEnemyInitState& Init : GI->GetLevelEnemyInitStates())
+		{
+			UClass* InitClass = Init.EnemyClass ? Init.EnemyClass.Get() : nullptr;
+			if (!InitClass)
+			{
+				continue;
+			}
+
+			// 已被击杀过的 BOSS 不再重建
+			if (GI->IsEnemyKilled(InitClass))
+			{
+				UE_LOG(LogTemp, Log, TEXT("[复活管理] 跳过已击杀的 BOSS: %s"), *InitClass->GetName());
+				continue;
+			}
+
+			// 存档点明确记录了该敌人已死 -> 跳过
+			bool bMarkedDeadInCheckpoint = false;
+			for (const FCSCheckpointEnemySnapshot& Snapshot : CheckpointData.EnemiesToReset)
+			{
+				if (Snapshot.EnemyClass &&
+					Snapshot.EnemyClass.Get() == InitClass &&
+					!Snapshot.bWasAlive)
+				{
+					bMarkedDeadInCheckpoint = true;
+					break;
+				}
+			}
+
+			if (bMarkedDeadInCheckpoint)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[复活管理] 存档时已死亡的敌人，不重建: %s"), *InitClass->GetName());
+				continue;
+			}
+
+			FSpawnPlan Plan;
+			Plan.Class = InitClass;
+			Plan.Location = Init.Location;
+			Plan.Rotation = Init.Rotation;
+			Plans.Add(Plan);
+		}
+	}
+
+	if (Plans.Num() == 0 && GI->HasCheckpoint())
+	{
+		// 没有关卡快照时用存档点名单兜底
+		const FCSCheckpointData& Data = GI->GetCheckpoint();
+		for (const FCSCheckpointEnemySnapshot& Snapshot : Data.EnemiesToReset)
+		{
+			if (!Snapshot.bWasAlive)
+			{
+				continue;   // 存档时已击杀的（Boss）不复活
+			}
+
+			FSpawnPlan Plan;
+			Plan.Class = Snapshot.EnemyClass ? Snapshot.EnemyClass.Get() : nullptr;
+			Plan.Location = Snapshot.SpawnLocation;
+			Plan.Rotation = Snapshot.SpawnRotation;
+			if (Plan.Class)
+			{
+				Plans.Add(Plan);
+			}
+		}
+	}
+
+	if (Plans.Num() == 0)
+	{
+		// 完全没有名单：只把现有的复位到出生点，不做重建
+		UE_LOG(LogTemp, Warning, TEXT("[复活管理] 没有可用的敌人名单，跳过敌人重载"));
+		return;
+	}
+
+	// ---------- 3.5 销毁现有全部敌人 ----------
+	// 旧对象连同一切残留状态一起消失，
+	// 后面生成出来的就是干净的，不需要再逐项清理击退/GAS/碰撞。
+	for (AActor* EnemyActor : ExistingEnemies)
+	{
+		if (IsValid(EnemyActor))
+		{
+			EnemyActor->Destroy();
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已销毁 %d 个旧敌人，按初始快照重建 %d 个"),
+		ExistingEnemies.Num(), Plans.Num());
+
+	// ---------- 4. 按初始快照重建 ----------
+	int32 SpawnedCount = 0;
+	for (const FSpawnPlan& Plan : Plans)
+	{
+		FActorSpawnParameters SpawnParams;
+		SpawnParams.SpawnCollisionHandlingOverride =
+			ESpawnActorCollisionHandlingMethod::AdjustIfPossibleButAlwaysSpawn;
+
+		ACS_EnemyCharacter* NewEnemy = GetWorld()->SpawnActor<ACS_EnemyCharacter>(
+			Plan.Class, Plan.Location, Plan.Rotation, SpawnParams);
+
+		if (IsValid(NewEnemy))
+		{
+			SpawnedCount++;
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[复活管理] 重建敌人失败: %s"), *Plan.Class->GetName());
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已重建敌人 %d / %d 个"), SpawnedCount, Plans.Num());
 }
 
 

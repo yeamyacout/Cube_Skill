@@ -9,6 +9,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/Pawn.h"
+#include "Kismet/GameplayStatics.h"
 #include "Materials/MaterialInstanceDynamic.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
@@ -133,9 +134,21 @@ void ACS_Checkpoint::ActivateFromPlayer(AActor* PlayerActor)
 		Data.UnlockedCubeClasses = PC->GetSwitchableProjectiles();
 	}
 
-	// 记录这个读档点负责复活的敌人：存它们的出生点
-	// 魂类做法——玩家死亡后敌人回到关卡原始摆放位置并回满血，
-	// 而不是"回到玩家存档时它们追到哪儿"
+	// 记录要复活的敌人：魂类做法是"存档点范围内/整张图的小怪全刷回来"，
+	// 所以这里自动收集场景里所有 ACS_EnemyCharacter，不需要手动一个个拖。
+	// EnemiesToReset 列表则作为额外补充（例如动态生成、不在关卡里的敌人）。
+	{
+		TArray<AActor*> FoundEnemies;
+		UGameplayStatics::GetAllActorsOfClass(GetWorld(), ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+
+		for (AActor* Actor : FoundEnemies)
+		{
+			EnemiesToReset.AddUnique(Cast<ACS_EnemyCharacter>(Actor));
+		}
+
+		UE_LOG(LogTemp, Log, TEXT("[读档点] 自动收集到 %d 个敌人"), FoundEnemies.Num());
+	}
+
 	for (const TObjectPtr<ACS_EnemyCharacter>& Enemy : EnemiesToReset)
 	{
 		if (!IsValid(Enemy))
@@ -145,13 +158,18 @@ void ACS_Checkpoint::ActivateFromPlayer(AActor* PlayerActor)
 
 		FCSCheckpointEnemySnapshot Snapshot;
 		Snapshot.EnemyPath = FSoftObjectPath(Enemy.Get());
+		Snapshot.EnemyClass = Enemy->GetClass();
 
 		// 出生点优先取敌人第一次生成时的位置；没有记录过就用当前位置
 		// （敌人被打飞后当前位置会偏移，所以出生点应该在生成时记录）
 		Snapshot.SpawnLocation = Enemy->GetSpawnLocationCached();
 		Snapshot.SpawnRotation = Enemy->GetSpawnRotationCached();
 
-		// 记录存档瞬间是否还活着：已经打死的敌人不该在下次死亡时刷回来
+		// 记录存档瞬间是否还活着：已经打死的敌人不该在下次死亡时刷回来。
+		// 默认按"活着"处理——只有明确拿到血量组件且确认死亡时才算已死，
+		// 避免血量组件尚未初始化就把敌人误判成尸体、导致复活时被跳过。
+		Snapshot.bWasAlive = true;
+
 		if (UCS_HealthComponent* EnemyHealth = Enemy->FindComponentByClass<UCS_HealthComponent>())
 		{
 			Snapshot.bWasAlive = !EnemyHealth->IsDead();

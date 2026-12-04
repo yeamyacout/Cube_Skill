@@ -40,6 +40,35 @@ struct FCSSavedPlayerState
 };
 
 /**
+ * 关卡初始敌人快照
+ *
+ * 在关卡刚加载完时记录一次，代表"敌人刚进关卡"的原始状态。
+ * 玩家死亡复活时照着这份数据还原，就不需要销毁重建，
+ * 也不会因为某个状态没清干净而出现"打不死 / 不动"之类的残留问题。
+ */
+USTRUCT(BlueprintType)
+struct FCSLevelEnemyInitState
+{
+	GENERATED_BODY()
+
+	/** 敌人的类（用于找回原对象或重建） */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	TSubclassOf<AActor> EnemyClass;
+
+	/** 敌人在关卡里摆放的位置 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	FVector Location = FVector::ZeroVector;
+
+	/** 敌人在关卡里摆放的朝向 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	FRotator Rotation = FRotator::ZeroRotator;
+
+	/** 对应的关卡 Actor 路径（用来定位原对象） */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	FSoftObjectPath EnemyPath;
+};
+
+/**
  * 敌人复活位记录
  *
  * 魂类做法：敌人死亡后回到关卡里摆放时的初始位置、回满血。
@@ -53,6 +82,16 @@ struct FCSCheckpointEnemySnapshot
 	/** 敌人对象的软引用路径（关卡里 Actor 路径稳定，不依赖指针） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
 	FSoftObjectPath EnemyPath;
+
+	/**
+	 * 敌人的类（用于"销毁后重生"）
+	 *
+	 * 光复位位置和血量解决不了所有残留状态（击退、GAS、减速等）。
+	 * 最彻底的做法是把旧 Actor 销毁、按这个类重新生成一个，
+	 * 得到的就是关卡刚加载时的干净对象。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	TSubclassOf<AActor> EnemyClass;
 
 	/** 出生点位置（魂类：复活回这里，而不是存档时所在位置） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
@@ -165,8 +204,79 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
 	bool HasCheckpoint() const { return CheckpointData.IsValid(); }
 
+	// ---------- 关卡初始敌人状态 ----------
+
+	/**
+	 * 记录关卡刚加载时所有敌人的初始位置与朝向
+	 *
+	 * 只在关卡初始化时调用一次。玩家死亡复活时用这份数据还原，
+	 * 比"存档点现采"更稳定——存档点可能在敌人已经被打散之后才被踩到。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void CaptureLevelEnemyInitStates(const TArray<FCSLevelEnemyInitState>& InStates);
+
+	/** 读取关卡初始敌人状态 */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	const TArray<FCSLevelEnemyInitState>& GetLevelEnemyInitStates() const
+	{
+		return LevelEnemyInitStates;
+	}
+
+	/** 是否已经记录过（新关卡加载后需要重新记录） */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool HasLevelEnemyInitStates() const { return LevelEnemyInitStates.Num() > 0; }
+
+	/** 清空关卡初始状态（换关卡时调用） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearLevelEnemyInitStates();
+
+	// ---------- 已击杀的 BOSS ----------
+
+	/**
+	 * 记录一个已被永久击杀的 BOSS（死亡后不再复活）
+	 *
+	 * 魂类规则：BOSS 死了就是死了，玩家自己送命也不会让它刷回来。
+	 * 小怪不算——它们每次死亡都应该重刷。
+	 *
+	 * 这里会自己判断：只有"关卡初始快照里只出现一次"的类才算 BOSS，
+	 * 连续出现多个的同类型敌人（小怪）不记录。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void MarkEnemyKilled(TSubclassOf<AActor> EnemyClass);
+
+	/** 这个类是否已经被永久击杀过 */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool IsEnemyKilled(TSubclassOf<AActor> EnemyClass) const;
+
+	/** 清空击杀记录（换关卡时调用） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearKilledEnemies();
+
 	// ---------- 关卡切换 ----------
 
+	/**
+	 * 重载当前关卡（死亡复活用）
+	 *
+	 * 为什么不逐项修补敌人状态而是重载整关：
+	 *   敌人身上会残留击退、GAS、减速、碰撞等一堆状态，逐个清极容易漏。
+	 *   重载关卡等同于"重新进关"，所有 Actor 都是全新的，
+	 *   彻底不会出现"复活后打不死 / 不动"这类问题。
+	 *
+	 * GameInstance 不会因 OpenLevel 销毁，所以读档点数据能保留下来，
+	 * 新关卡起来后由 CheckpointManager 把玩家放到读档点。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ReloadCurrentLevelForRespawn(float FadeOutTime = 0.5f);
+
+	/** 是否是因死亡复活而重载的（新关卡里用来决定要不要把玩家放到读档点） */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool ConsumePendingRespawn() { const bool bWas = bPendingRespawn; bPendingRespawn = false; return bWas; }
+
+	/** 标记"正在为复活而重载" */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void SetPendingRespawn(bool bPending) { bPendingRespawn = bPending; }
+
+	/** 淡出 -> 切关卡 -> 淡入 */
 	/**
 	 * 淡出 -> 切关卡 -> 淡入
 	 *
@@ -193,6 +303,26 @@ protected:
 	/** 读档点数据 */
 	UPROPERTY()
 	FCSCheckpointData CheckpointData;
+
+	/** 关卡初始敌人状态（关卡加载后记录一次） */
+	UPROPERTY()
+	TArray<FCSLevelEnemyInitState> LevelEnemyInitStates;
+
+	/** 是否正在为死亡复活而重载关卡 */
+	bool bPendingRespawn = false;
+
+	/** 已被永久击杀的敌人类（死亡复活时不再刷新） */
+	UPROPERTY()
+	TArray<TSubclassOf<AActor>> KilledEnemyClasses;
+
+	/**
+	 * 关卡初始时每个类出现了几次
+	 *
+	 * 只出现一次 = BOSS，多个 = 小怪。
+	 * 用来判断某个类被击杀后要不要永久记住。
+	 */
+	UPROPERTY()
+	TMap<TSubclassOf<AActor>, int32> LevelEnemyClassCounts;
 
 	/** 待切换的目标关卡 */
 	FString PendingLevelName;

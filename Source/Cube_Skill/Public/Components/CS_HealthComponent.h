@@ -205,6 +205,15 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "CS|Health")
 	FCSOnDeath OnDeath;
 
+	/**
+	 * 运行时开关伤害日志
+	 *
+	 * 排查"复活后打不死"之类的问题时，可以在复活流程里打开它，
+	 * 观察伤害到底有没有送达组件。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Health|Debug")
+	void SetLogDamage(bool bEnabled) { bLogDamage = bEnabled; }
+
 protected:
 	// ============================================================
 	//  可配置属性（在蓝图细节面板里可编辑）

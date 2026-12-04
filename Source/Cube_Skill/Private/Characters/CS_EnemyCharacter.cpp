@@ -536,6 +536,27 @@ void ACS_EnemyCharacter::ReviveEnemy(const FVector& NewLocation, const FRotator&
 		Health->ResetHealth();
 	}
 
+	// ---------- 1.5 清理残留的击退/僵直状态 ----------
+	// 雷电方块电死敌人时会走 ApplyStun -> StartKnockback，
+	// 死亡瞬间 bIsKnockedBack 还是 true，之后 EndKnockback 因为"已死亡"
+	// 而跳过 AI 恢复那一段，状态就一直卡着。
+	// 这里必须先清干净，否则复活后 AI/输入/减速参数都是坏的。
+	//
+	// 注意顺序：必须在 ResetHealth 之后调用，否则 EndKnockback 里的
+	// "已死亡" 守卫会让它直接 return，等于没清。
+	if (bIsKnockedBack)
+	{
+		EndKnockback();
+	}
+	bUseKnockbackVelocityOverride = false;
+	KnockbackVelocityOverride = FVector::ZeroVector;
+
+	// 减速状态也要清，否则复活后敌人一直处于减速
+	if (bIsSlowed)
+	{
+		ClearSlowEffect();
+	}
+
 	// ---------- 2. 回到出生点 ----------
 	SetActorLocationAndRotation(NewLocation, NewRotation,
 		/*bSweep=*/false, nullptr, ETeleportType::TeleportPhysics);
