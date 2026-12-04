@@ -1,5 +1,6 @@
 #include "Actor/CS_LightningMeleePulseActor.h"
 
+#include "Camera/CS_LightningMeleePulseCameraShake.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/SceneComponent.h"
 #include "Engine/DamageEvents.h"
@@ -19,6 +20,9 @@ ACS_LightningMeleePulseActor::ACS_LightningMeleePulseActor()
 
 	PulseRoot = CreateDefaultSubobject<USceneComponent>(TEXT("PulseRoot"));
 	SetRootComponent(PulseRoot);
+
+	// 近战脉冲没有爆炸那么大的能量，默认就挂雷电专用的短促震动。
+	PulseCameraShake = UCS_LightningMeleePulseCameraShake::StaticClass();
 }
 
 void ACS_LightningMeleePulseActor::BeginPlay()
@@ -58,6 +62,38 @@ void ACS_LightningMeleePulseActor::BeginPlay()
 	}
 
 	ApplyFXScale(0.f);
+
+	// 生成瞬间就震，和特效同帧起，冲击感最干脆。
+	PlayPulseCameraShake();
+}
+
+void ACS_LightningMeleePulseActor::PlayPulseCameraShake()
+{
+	UWorld* World = GetWorld();
+	if (!World || !PulseCameraShake)
+	{
+		return;
+	}
+
+	// 专用服务器不渲染画面，震动白跑一遍遍历，直接跳过。
+	if (World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	const float Inner = PulseRadius * FMath::Max(CameraShakeInnerRadiusScale, 0.f);
+	const float Outer = PulseRadius * FMath::Max(CameraShakeOuterRadiusScale, 0.f);
+
+	// PlayWorldCameraShake 只对本地玩家生效，并按 内外圈 线性衰减——
+	// 正好就是「范围内晃、越远越弱、圈外不动」。
+	UGameplayStatics::PlayWorldCameraShake(
+		World,
+		PulseCameraShake,
+		GetActorLocation(),
+		Inner,
+		FMath::Max(Outer, Inner),
+		FMath::Max(CameraShakeScale, 0.f),
+		false);
 }
 
 void ACS_LightningMeleePulseActor::Tick(float DeltaSeconds)

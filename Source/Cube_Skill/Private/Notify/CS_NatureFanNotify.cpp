@@ -1,5 +1,6 @@
 #include "Notify/CS_NatureFanNotify.h"
 
+#include "Camera/CS_NatureFanCameraShake.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "DrawDebugHelpers.h"
@@ -19,6 +20,9 @@ UCS_NatureFanNotify::UCS_NatureFanNotify()
 	{
 		FanSystem = FanFinder.Object;
 	}
+
+	// 扇飞是风压推击，默认就挂自然专用的中频震动。
+	FanCameraShake = UCS_NatureFanCameraShake::StaticClass();
 }
 
 FString UCS_NatureFanNotify::GetNotifyName_Implementation() const
@@ -105,6 +109,24 @@ void UCS_NatureFanNotify::Notify(USkeletalMeshComponent* MeshComp, UAnimSequence
 
 	const FVector LaunchVel(ToPlayerDir.X * PushSpeed, ToPlayerDir.Y * PushSpeed, 0.f);
 	Player->LaunchCharacter(LaunchVel, true, false);
+
+	// 震动放在真被推飞之后：扇形外的玩家不该被震，只有吃到推力才反馈。
+	// 专用服务器不渲染画面，跳过。
+	if (FanCameraShake && World->GetNetMode() != NM_DedicatedServer)
+	{
+		const float Inner = FanRange * FMath::Max(CameraShakeInnerRadiusScale, 0.f);
+		const float Outer = FanRange * FMath::Max(CameraShakeOuterRadiusScale, 0.f);
+
+		// PlayWorldCameraShake 只对本地玩家生效，并按内外圈线性衰减。
+		UGameplayStatics::PlayWorldCameraShake(
+			World,
+			FanCameraShake,
+			Origin,
+			Inner,
+			FMath::Max(Outer, Inner),
+			FMath::Max(CameraShakeScale, 0.f),
+			false);
+	}
 
 #if ENABLE_DRAW_DEBUG
 	if (bDrawDebug)

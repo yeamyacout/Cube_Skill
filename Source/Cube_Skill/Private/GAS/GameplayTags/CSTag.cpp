@@ -8,4 +8,9 @@ namespace CSTag
 		
 		UE_DEFINE_GAMEPLAY_TAG(EnemyMelee,"CSTags.CSAbilities.EnemyMelee");
 	}
+
+	namespace CSStatus
+	{
+		UE_DEFINE_GAMEPLAY_TAG(Fire, "CSTags.CSStatus.Fire");
+	}
 }

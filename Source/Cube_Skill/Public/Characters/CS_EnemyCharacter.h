@@ -11,6 +11,7 @@ class UCS_HealthComponent;
 class UCS_ElementComponent;
 class UAbilitySystemComponent;
 class UGameplayAbility;
+class UAnimMontage;
 
 UCLASS()
 class CUBE_SKILL_API ACS_EnemyCharacter : public ACS_BaseCharacter
@@ -68,15 +69,24 @@ public:
 	 * 由 CS_BTTask_PlayMontage 在播放蒙太奇期间置位、播完/截断/中止时清除。
 	 * 受击能力读到这个标记后跳过受击蒙太奇，技能就不会被平A打断。
 	 *
+	 * @param InCastingMontage 这次霸体绑定的蒙太奇。绑定后 IsCastingSkill()
+	 *        会校验它是否还在播，播完自动失效 —— 即使哪条路径漏了清标记，
+	 *        也不会出现"永久霸体、再也不播受击"。传空表示只按标记判定。
+	 *
 	 * 注意：这里只挡"受击动画"，不挡伤害，也不挡死亡 ——
 	 * 致死伤害在受击能力里排在最前面处理，优先级永远高于这个标记。
 	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Combat")
-	void SetCastingSkill(bool bCasting) { bIsCastingSkill = bCasting; }
+	void SetCastingSkill(bool bCasting, UAnimMontage* InCastingMontage = nullptr);
 
-	/** 当前是否处于出招/施法霸体状态 */
+	/**
+	 * 当前是否处于出招/施法霸体状态
+	 *
+	 * 除了标记本身，还会校验绑定的蒙太奇是否仍在播放：
+	 * 蒙太奇播完 / 被别的蒙太奇顶掉 / 动画蓝图重载后，标记自动视为失效。
+	 */
 	UFUNCTION(BlueprintPure, Category = "CS|Combat")
-	bool IsCastingSkill() const { return bIsCastingSkill; }
+	bool IsCastingSkill() const;
 
 	/**
 	 * 进入僵直（导电）
@@ -118,6 +128,14 @@ private:
 
 	/** 是否处于出招/施法霸体状态，见 SetCastingSkill */
 	bool bIsCastingSkill = false;
+
+	/**
+	 * 本次霸体绑定的蒙太奇
+	 *
+	 * 只用来做"播完自动失效"的校验，不参与伤害/死亡判定。
+	 * 用弱引用：蒙太奇资产被卸载或替换时不会拖住它。
+	 */
+	TWeakObjectPtr<UAnimMontage> CastingMontage;
 
 	/** 是否处于僵直状态（导电） */
 	bool bIsStunned = false;

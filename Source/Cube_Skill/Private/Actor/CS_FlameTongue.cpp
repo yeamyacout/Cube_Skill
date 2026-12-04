@@ -5,12 +5,14 @@
 
 #include "Characters/CS_EnemyCharacter.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Controller.h"
 #include "TimerManager.h"
 
@@ -52,6 +54,9 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	Direction = InDirection.GetSafeNormal();
 	if (bApplyDirection)
 	{
+		// Spawn 兜底的火舌：用生成方传入的参数覆盖
+		Settings = InSettings;
+
 		if (Direction.IsNearlyZero())
 		{
 			Direction = GetActorForwardVector();
@@ -63,7 +68,7 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	else
 	{
 		// 挂在方块上的火舌：保留 BP 摆好的相对朝向，
-		// 方向由整个方块的旋转决定，不再单独改这里
+		// 参数也用 BP_FireTougue 里自己的 Settings，而不是方块统一传入的。
 		Direction = GetActorForwardVector();
 	}
 }
@@ -137,6 +142,9 @@ void ACS_FlameTongue::DamageTick()
 		return;
 	}
 
+	// 先画判定体，方便在 PIE 里对齐胶囊和实际伤害范围
+	DrawDebugCapsuleIfNeeded();
+
 	// 生成者已经没了：火舌自动停，避免悬空 timer
 	if (!SourceActor.IsValid())
 	{
@@ -173,6 +181,11 @@ void ACS_FlameTongue::DamageTick()
 		if (ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Target))
 		{
 			OnFlameHit.Broadcast(Enemy, bFirstHit, Settings.FlameDamage);
+		}
+		else if (Target->IsA<ACS_PlayerCharacter>())
+		{
+			// 玩家被喷到：屏幕两侧起火焰，每次 tick 命中都刷新残留。
+			UCS_ScreenEffectComponent::AddExposureTo(Target, CSTag::CSStatus::Fire);
 		}
 	}
 }
