@@ -1,8 +1,10 @@
 #include "Actor/CS_FireWallActor.h"
 
 #include "Camera/CS_FireWallExplosionCameraShake.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/BoxComponent.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
@@ -35,15 +37,10 @@ ACS_FireWallActor::ACS_FireWallActor()
 	WallFX->SetupAttachment(DamageBox);
 	WallFX->SetAutoActivate(false);
 
-	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> WallFinder(TEXT("/Game/FireEnemy/NS_FireWall.NS_FireWall"));
-	if (WallFinder.Succeeded())
-	{
-		// 只写属性（蓝图默认值面板的入口），组件在 BeginPlay 统一套用，
-		// 这样蓝图改属性不会被构造函数里的硬编码值顶掉。
-		WallFXAsset = WallFinder.Object;
-		WallFX->SetAsset(WallFXAsset);
-	}
-
+	// 火墙本体特效**不设默认资产**：只在蓝图填 WallFXAsset 时才播。
+	// 以前这里硬编码 /Game/FireEnemy/NS_FireWall 并直接 SetAsset 到组件，
+	// 结果是蓝图里明明只放了 P_Fire_Wall（Cascade），却总多出一层 Niagara 叠着播，
+	// 而且清空属性也关不掉（BeginPlay 还有一段 LoadObject 兜底）。
 	static ConstructorHelpers::FObjectFinder<UNiagaraSystem> ExplosionFinder(TEXT("/Game/FireEnemy/NS_FireWall_Explosion.NS_FireWall_Explosion"));
 	if (ExplosionFinder.Succeeded())
 	{
@@ -77,13 +74,8 @@ void ACS_FireWallActor::BeginPlay()
 	DamageBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_FireWallActor::OnDamageBoxBeginOverlap);
 	DamageBox->OnComponentEndOverlap.AddDynamic(this, &ACS_FireWallActor::OnDamageBoxEndOverlap);
 
-	// 资产属性是唯一入口：先套属性，属性为空再按路径兜底。
-	// 兜底保留是为了「蓝图没配也不会光秃秃」，但清空属性无法关闭特效。
-	if (!WallFXAsset && !WallFX->GetAsset())
-	{
-		WallFXAsset = LoadObject<UNiagaraSystem>(nullptr, TEXT("/Game/FireEnemy/NS_FireWall.NS_FireWall"));
-	}
-
+	// 特效资产只认蓝图属性，代码不再按路径兜底：
+	// 兜底会导致「清空属性也关不掉」，必须先清空才能只留一个特效。
 	if (WallFXAsset)
 	{
 		WallFX->SetAsset(WallFXAsset);
@@ -195,6 +187,9 @@ void ACS_FireWallActor::OnDamageBoxBeginOverlap(
 
 	OverlappingPlayer = OtherActor;
 
+	// 站进火墙：屏幕两侧持续燃烧，离开时才开始算残留。
+	UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Fire, true);
+
 	UWorld* World = GetWorld();
 	if (!World || World->GetTimerManager().IsTimerActive(DamageTimerHandle))
 	{
@@ -220,6 +215,9 @@ void ACS_FireWallActor::OnDamageBoxEndOverlap(
 	{
 		OverlappingPlayer.Reset();
 		StopDamageTimer();
+
+		// 离开火墙：进入残留计时，之后淡出。
+		UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Fire, false);
 	}
 }
 

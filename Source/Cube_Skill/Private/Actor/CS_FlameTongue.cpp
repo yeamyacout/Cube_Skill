@@ -5,12 +5,14 @@
 
 #include "Characters/CS_EnemyCharacter.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Controller.h"
 #include "TimerManager.h"
 
@@ -172,6 +174,11 @@ void ACS_FlameTongue::DamageTick()
 		if (ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Target))
 		{
 			OnFlameHit.Broadcast(Enemy, bFirstHit, Settings.FlameDamage);
+		}
+		else if (Target->IsA<ACS_PlayerCharacter>())
+		{
+			// 玩家被喷到：屏幕两侧起火焰，每次 tick 命中都刷新残留。
+			UCS_ScreenEffectComponent::AddExposureTo(Target, CSTag::CSStatus::Fire);
 		}
 	}
 }

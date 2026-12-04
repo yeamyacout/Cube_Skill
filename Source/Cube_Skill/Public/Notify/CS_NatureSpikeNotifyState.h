@@ -4,6 +4,7 @@
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 #include "CS_NatureSpikeNotifyState.generated.h"
 
+class UCameraShakeBase;
 class UNiagaraSystem;
 
 /** 地刺推进状态：特效只在 Begin 播一次；Tick 只推进伤害范围。 */
@@ -65,6 +66,22 @@ public:
 
 	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Damage", meta = (ClampMin = "0.05", Units = "s"))
 	float PathDamageInterval = 0.5f;
+
+	/** 地刺破土瞬间的镜头震动；默认用自然地刺的专用低频震动。 */
+	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera")
+	TSubclassOf<UCameraShakeBase> SpikeCameraShake;
+
+	/** 满强度半径 = MaxLength * 本值。 */
+	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeInnerRadiusScale = 0.3f;
+
+	/** 衰减到 0 的半径 = MaxLength * 本值。要覆盖整条地刺路径。 */
+	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeOuterRadiusScale = 1.2f;
+
+	/** 震动整体强度倍率。 */
+	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeScale = 1.f;
 
 	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Debug")
 	bool bDrawDebug = false;

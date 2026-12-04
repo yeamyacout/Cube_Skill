@@ -3,7 +3,12 @@
 
 #include "Actor/CS_Projectile.h"
 
+#include "Camera/CS_FireWallExplosionCameraShake.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_ScreenEffectComponent.h"
+#include "GAS/GameplayTags/CSTag.h"
+#include "GameFramework/PlayerController.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "Particles/ParticleSystem.h"
@@ -14,7 +19,9 @@ ACS_Projectile::ACS_Projectile()
 	PrimaryActorTick.bCanEverTick = false;
 	
 	ProjectileMovementComponent = CreateDefaultSubobject<UProjectileMovementComponent>("ProjectileMovementComponent");
-	
+
+	// 复用火墙合拢用的那个短促 shake，火球命中时靠 HitCameraShakeScale 压到一半强度。
+	HitCameraShake = UCS_FireWallExplosionCameraShake::StaticClass();
 }
 
 void ACS_Projectile::LaunchInDirection(const FVector& WorldDirection)
@@ -60,6 +67,22 @@ void ACS_Projectile::NotifyActorBeginOverlap(AActor* OtherActor)
 	if (Damage > 0.f)
 	{
 		UGameplayStatics::ApplyDamage(Player, Damage, GetInstigatorController(), this, nullptr);
+	}
+
+	// 砸到玩家：屏幕两侧起火焰，残留一会儿再淡出。
+	UCS_ScreenEffectComponent::AddExposureTo(Player, CSTag::CSStatus::Fire);
+
+	// 命中即震屏：直接对本地玩家相机管理器播，满强度 × Scale，不做距离衰减。
+	// 放在 Destroy 之前，本帧内就把震动发出去。
+	if (HitCameraShake)
+	{
+		if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
+		{
+			if (APlayerCameraManager* CameraManager = PC->PlayerCameraManager)
+			{
+				CameraManager->StartCameraShake(HitCameraShake, FMath::Max(HitCameraShakeScale, 0.f));
+			}
+		}
 	}
 
 	// 先在当前位置单独生成。销毁投射物时粒子不会跟着没掉。

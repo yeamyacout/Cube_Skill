@@ -1,5 +1,6 @@
 #include "Notify/CS_NatureSpikeNotifyState.h"
 
+#include "Camera/CS_NatureSpikeCameraShake.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -40,6 +41,9 @@ UCS_NatureSpikeNotifyState::UCS_NatureSpikeNotifyState()
 	{
 		SpikeSystem = SpikeFinder.Object;
 	}
+
+	// 地刺破土是低频厚重震动，默认挂专门的地裂震动。
+	SpikeCameraShake = UCS_NatureSpikeCameraShake::StaticClass();
 }
 
 FString UCS_NatureSpikeNotifyState::GetNotifyName_Implementation() const
@@ -90,6 +94,24 @@ void UCS_NatureSpikeNotifyState::NotifyBegin(
 
 	// 特效只生成一次；后续 Tick 只推进伤害尖端
 	SpawnFXOnce(World, State);
+
+	// 震动只在破土瞬间放一次，不跟 Tick —— 一排地刺是连续破土，
+	// 每帧都震会变成持续抖屏。
+	if (SpikeCameraShake && World->GetNetMode() != NM_DedicatedServer)
+	{
+		const float Inner = MaxLength * FMath::Max(CameraShakeInnerRadiusScale, 0.f);
+		const float Outer = MaxLength * FMath::Max(CameraShakeOuterRadiusScale, 0.f);
+
+		// 以地刺起点为震源，越靠近敌人脚下越强，路径末端衰减。
+		UGameplayStatics::PlayWorldCameraShake(
+			World,
+			SpikeCameraShake,
+			State.Origin,
+			Inner,
+			FMath::Max(Outer, Inner),
+			FMath::Max(CameraShakeScale, 0.f),
+			false);
+	}
 }
 
 void UCS_NatureSpikeNotifyState::NotifyTick(
