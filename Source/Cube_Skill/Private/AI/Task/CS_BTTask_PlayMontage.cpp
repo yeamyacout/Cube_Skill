@@ -3,7 +3,20 @@
 #include "AIController.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
+#include "Characters/CS_EnemyCharacter.h"
 #include "GameFramework/Character.h"
+
+namespace
+{
+	/** 只有敌人身上才有霸体标记；空指针或别的角色直接忽略。 */
+	void SetCastingSkill(ACharacter* Character, bool bCasting, UAnimMontage* CastingMontage = nullptr)
+	{
+		if (ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Character))
+		{
+			Enemy->SetCastingSkill(bCasting, CastingMontage);
+		}
+	}
+}
 
 UCS_BTTask_PlayMontage::UCS_BTTask_PlayMontage()
 {
@@ -29,6 +42,13 @@ EBTNodeResult::Type UCS_BTTask_PlayMontage::ExecuteTask(UBehaviorTreeComponent& 
 		return EBTNodeResult::Failed;
 	}
 
+	// 蒙太奇开播了才置霸体：失败路径不能留下一个永远清不掉的标记。
+	// 同时把蒙太奇绑上，播完/被顶掉时 IsCastingSkill 会自动失效。
+	if (bSuperArmor)
+	{
+		SetCastingSkill(Character, true, Montage);
+	}
+
 	// 资产关掉自动混出时，蒙太奇会停在最后一帧，这个任务就永远等不到结束。
 	if (FAnimMontageInstance* MontageInstance = AnimInstance->GetActiveInstanceForMontage(Montage))
 	{
@@ -50,6 +70,7 @@ void UCS_BTTask_PlayMontage::TickTask(UBehaviorTreeComponent& OwnerComp, uint8* 
 	UAnimInstance* AnimInstance = Character && Character->GetMesh() ? Character->GetMesh()->GetAnimInstance() : nullptr;
 	if (!AnimInstance || !Montage)
 	{
+		SetCastingSkill(Character, false);
 		FinishLatentTask(OwnerComp, EBTNodeResult::Failed);
 		return;
 	}
@@ -57,12 +78,14 @@ void UCS_BTTask_PlayMontage::TickTask(UBehaviorTreeComponent& OwnerComp, uint8* 
 	if (PlayDuration > 0.f && Memory->ElapsedTime >= PlayDuration)
 	{
 		AnimInstance->Montage_Stop(0.1f, Montage);
+		SetCastingSkill(Character, false);
 		FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
 		return;
 	}
 
 	if (!AnimInstance->Montage_IsPlaying(Montage))
 	{
+		SetCastingSkill(Character, false);
 		FinishLatentTask(OwnerComp, EBTNodeResult::Succeeded);
 	}
 }
@@ -75,5 +98,8 @@ EBTNodeResult::Type UCS_BTTask_PlayMontage::AbortTask(UBehaviorTreeComponent& Ow
 	{
 		AnimInstance->Montage_Stop(0.1f, Montage);
 	}
+
+	// 被别的分支打断 / 行为树停止时也必须清掉，否则敌人会永久霸体。
+	SetCastingSkill(Character, false);
 	return EBTNodeResult::Aborted;
 }

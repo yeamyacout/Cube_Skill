@@ -1,0 +1,16 @@
+---
+description: 写 UE 代码前必须先查项目 Skill，禁止凭记忆硬写
+alwaysApply: true
+---
+
+# 写代码前必须查 Skill
+
+每次在本仓库编写或修改 Unreal C++ / 游戏逻辑之前：
+
+1. 用 Read 打开 `Source/Cube_Skill/.agents/skills/` 下对应的 `ue-*` Skill
+2. 碰撞、扫掠、Ignore、Hit/Overlap → 必读 `ue-physics-collision`
+3. Actor/Component 生成与生命周期 → 必读 `ue-actor-component-architecture`
+4. 同时对照项目内已有可靠实现（例如投射物对齐 `CS_CubeProjectile`）
+5. 禁止不读 Skill 就写；禁止靠反复打补丁凑合
+
+详见仓库根目录 `AGENTS.md`「写代码前必须查 Skill」一节。

@@ -22,6 +22,15 @@ enum class ECS_LightningTeleportMode : uint8
 	ReturnFirst UMETA(DisplayName = "回首锚"),
 };
 
+/**
+ * 从黑板的 Int 键读锚闪模式（0=随机其他，1=回当前，2=回首锚）。
+ *
+ * 定义只保留一份在 CS_LightningAnchorTeleport.cpp：两个 Notify 原先各写一份
+ * 匿名命名空间版本，unity build 把两个 .cpp 拼进同一编译单元后撞成 C2084。
+ */
+CUBE_SKILL_API ECS_LightningTeleportMode CS_ResolveBlinkModeFromBlackboard(
+	UBlackboardComponent* Blackboard, FName KeyName, ECS_LightningTeleportMode Fallback);
+
 /** Notify / BT Task 共用的锚闪参数，避免两套实现。 */
 struct FCS_LightningBlinkParams
 {

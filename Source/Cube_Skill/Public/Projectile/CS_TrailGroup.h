@@ -67,12 +67,10 @@ protected:
 	float GroupLifetime = 6.f;
 
 	/**
-	 * 被激活后的寿命（秒）
+	 * @deprecated 触发不再重置轨迹寿命，本字段已不参与逻辑。
 	 *
-	 * 触发时整条轨迹（含组自身与所有点）统一重置为这个值。
-	 * 这就是"紫色强化状态持续多久"的唯一来源 ——
-	 * ACS_TrailMark::TriggeredExtraLifetime 不会生效，
-	 * 因为触发时长一律由组广播时传入。
+	 * 保留是为了不破坏旧蓝图引用；要恢复"激活后统一延长"，
+	 * 在 TriggerWholeTrail 里对组和点重新赋值即可。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "0.1", Units = "s"))
 	float TriggeredLifetime = 5.f;
@@ -97,6 +95,13 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "1.0", Units = "cm"))
 	float TrailDetectRadius = 150.f;
 
+	/** 雷触发整条轨迹时，对轨迹上敌人结算的雷属性伤害 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|TrailGroup", meta = (ClampMin = "0.0"))
+	float TrailLightningDamage = 30.f;
+
+	/** 本次触发的方块（用于伤害归因；为空则直接结算） */
+	TWeakObjectPtr<ACS_CubeProjectile> TriggeringCube;
+
 	/** 需要排除的 Actor（玩家自己） */
 	TWeakObjectPtr<AActor> IgnoredActor;
 
@@ -114,7 +119,7 @@ public:
 	 * 设置轨迹的减速参数
 	 *
 	 * 轨迹范围内的减速统一由本类施加，
-	 * 具体的"改速度+计时恢复"逻辑交给 ACS_EnemyCharacter::ApplySlowEffect，
+	 * 具体"减速多久 + 到期恢复"交给敌人身上的 UCS_ElementComponent，
 	 * 保证多个来源不会互相覆盖。
 	 */
 	void SetTrailSlowParams(float InRatio, float InDuration, float InRadius);

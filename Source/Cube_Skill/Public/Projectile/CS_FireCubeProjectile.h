@@ -124,21 +124,18 @@ protected:
 	/** 停火并销毁两条火舌 */
 	void DestroyFlameTongues();
 
-	/**
-	 * 火焰属性 / 火星接入点
-	 *
-	 * 属性系统就绪后在这里调用 ApplyElement / 刷新时长；
-	 * 当前只打日志，由 OnEmberAttached 通知表现层挂 / 刷新火星。
-	 */
-	void ApplyFireAttribute(ACS_EnemyCharacter* Enemy, bool bFirstHit);
-
 	// ---------- 火舌配置（全部蓝图可调，数值由你调） ----------
 
 	/** 火舌 Actor 类；留空则用 C++ 的 ACS_FlameTongue，建议在 BP_FireCube 里指向 BP_FlameTongue */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|FireCube|Flame")
 	TSubclassOf<ACS_FlameTongue> FlameTongueClass;
 
-	/** 两条火舌共用的参数 */
+	/**
+	 * Spawn 兜底火舌用的参数
+	 *
+	 * BP_FireCube 里挂载的两条 BP_FireTougue 使用它们自己的 Settings；
+	 * 这个字段只在挂载数量不足、需要 Spawn 时生效。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FireCube|Flame")
 	FCSFlameTongueSettings FlameSettings;
 

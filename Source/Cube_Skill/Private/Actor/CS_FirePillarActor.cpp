@@ -1,8 +1,10 @@
 #include "Actor/CS_FirePillarActor.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
@@ -133,12 +135,32 @@ void ACS_FirePillarActor::BeginPlay()
 	DamageBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxBeginOverlap);
 	DamageBox->OnComponentEndOverlap.AddDynamic(this, &ACS_FirePillarActor::OnDamageBoxEndOverlap);
 
+	// 资产属性是唯一入口：为空时保留组件上已填的旧配置，不覆盖。
+	if (PillarCascadeFXAsset)
+	{
+		PillarCascadeFX->SetTemplate(PillarCascadeFXAsset);
+	}
+
+	if (PillarFXAsset)
+	{
+		PillarFX->SetAsset(PillarFXAsset);
+	}
+
 	ActivatePillarFX();
 }
 
 void ACS_FirePillarActor::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	StopDamageTimer();
+
+	// 火柱销毁时玩家可能还站在里面，EndOverlap 不保证会来：
+	// 这里主动收掉持续燃烧标记，否则镜头前的火会一直亮着。
+	if (AActor* Victim = OverlappingPlayer.Get())
+	{
+		UCS_ScreenEffectComponent::SetSustainedOn(Victim, CSTag::CSStatus::Fire, false);
+	}
+	OverlappingPlayer.Reset();
+
 	Super::EndPlay(EndPlayReason);
 }
 
@@ -203,12 +225,21 @@ void ACS_FirePillarActor::OnDamageBoxBeginOverlap(
 	bool bFromSweep,
 	const FHitResult& SweepResult)
 {
-	if (!IsPlayerVictim(OtherActor) || DamagePerTick <= 0.f)
+	if (!IsPlayerVictim(OtherActor))
 	{
 		return;
 	}
 
 	OverlappingPlayer = OtherActor;
+
+	// 被火舌喷到：镜头前持续燃烧，离开火舌才开始算残留。
+	// 放在伤害判定之前：表现不该依赖伤害数值是否大于 0。
+	UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Fire, true);
+
+	if (DamagePerTick <= 0.f)
+	{
+		return;
+	}
 
 	UWorld* World = GetWorld();
 	if (!World || World->GetTimerManager().IsTimerActive(DamageTimerHandle))
@@ -235,6 +266,9 @@ void ACS_FirePillarActor::OnDamageBoxEndOverlap(
 	{
 		OverlappingPlayer.Reset();
 		StopDamageTimer();
+
+		// 离开火舌：进入残留计时，之后自动熄。
+		UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Fire, false);
 	}
 }
 
@@ -243,6 +277,7 @@ void ACS_FirePillarActor::ApplyTickDamage()
 	AActor* Victim = OverlappingPlayer.Get();
 	if (!Victim || !IsValid(Victim))
 	{
+		// 玩家已经被销毁：特效组件跟着一起没了，不需要再清持续标记。
 		StopDamageTimer();
 		OverlappingPlayer.Reset();
 		return;

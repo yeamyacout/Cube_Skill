@@ -3,6 +3,7 @@
 
 #include "Cube_Skill/Public/Player/CS_PlayerController.h"
 
+#include "Characters/CS_PlayerCharacter.h"
 #include "EnhancedInputComponent.h"
 #include "EnhancedInputSubsystems.h"
 #include "InputAction.h"
@@ -19,6 +20,17 @@
 #include "Components/CS_CubeRotationComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Engine/DamageEvents.h"
+
+namespace
+{
+	bool IsLocalPlayerNatureRooted(const APlayerController* Controller)
+	{
+		const ACS_PlayerCharacter* Player = Controller
+			? Cast<ACS_PlayerCharacter>(Controller->GetPawn())
+			: nullptr;
+		return Player && Player->IsNatureRooted();
+	}
+}
 
 void ACS_PlayerController::SetupInputComponent()
 {
@@ -149,6 +161,11 @@ void ACS_PlayerController::DebugKillPlayer()
 
 void ACS_PlayerController::Teleport()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
+
 	// F 键：仅当场上方块是雷电方块时生效
 	ACS_CubeProjectile* Cube = ActiveProjectile.Get();
 	if (!IsValid(Cube) || !Cube->SupportsTeleport())
@@ -163,15 +180,28 @@ void ACS_PlayerController::Teleport()
 
 void ACS_PlayerController::SelectType1()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
 	SelectProjectileType(0);
-}void ACS_PlayerController::SelectType2()
+}
+
+void ACS_PlayerController::SelectType2()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
 	SelectProjectileType(1);
 }
 
-
 void ACS_PlayerController::SelectType3()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
 	SelectProjectileType(2);
 }
 
@@ -201,7 +231,10 @@ TSubclassOf<ACS_CubeProjectile> ACS_PlayerController::GetActiveProjectileClass()
 
 void ACS_PlayerController::Jump()
 {
-	if (!IsValid(GetCharacter())) return;
+	if (!IsValid(GetCharacter()) || IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
 	
 	GetCharacter()->Jump();
 }
@@ -215,7 +248,10 @@ void ACS_PlayerController::Stopjump()
 
 void ACS_PlayerController::Move(const FInputActionValue& Value)
 {
-	if (!IsValid(GetPawn())) return;
+	if (!IsValid(GetPawn()) || IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
 	
 	const FVector2D MovementVector = Value.Get<FVector2D>();
 	
@@ -229,16 +265,24 @@ void ACS_PlayerController::Move(const FInputActionValue& Value)
 
 void ACS_PlayerController::Look(const FInputActionValue& Value)
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
+
 	const FVector2D LookAxisVector = Value.Get<FVector2D>();
 
 	AddYawInput(LookAxisVector.X);
 	AddPitchInput(LookAxisVector.Y);
-	
-	
 }
 
 void ACS_PlayerController::Primary()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
+
 	ACharacter* MyCharacter = GetCharacter();
 	if (!IsValid(MyCharacter)) return;
 
@@ -499,6 +543,11 @@ UCS_CubeRotationComponent* ACS_PlayerController::GetCubeRotation() const
 
 void ACS_PlayerController::FlipRight()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
+
 	if (UCS_CubeRotationComponent* CubeRotation = GetCubeRotation())
 	{
 		CubeRotation->FlipRight();
@@ -507,6 +556,11 @@ void ACS_PlayerController::FlipRight()
 
 void ACS_PlayerController::FlipForward()
 {
+	if (IsLocalPlayerNatureRooted(this))
+	{
+		return;
+	}
+
 	if (UCS_CubeRotationComponent* CubeRotation = GetCubeRotation())
 	{
 		CubeRotation->FlipForward();

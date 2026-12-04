@@ -101,3 +101,9 @@ Docs/
 
 # AI Skill 目录（本地工具配置，不上传）
 .claude/
+
+# Fab 资源包 M5 VFX Vol2：整包 900MB，只有 NS_CameraFire 用到的部分需要提交。
+# 已提交的 23 个依赖是「已跟踪文件」，忽略规则对它们不生效，后续改动仍可正常提交。
+# 若将来要用到该包里更多资产，需用 git add -f 强制加入。
+Content/M5VFXVOL2/
+

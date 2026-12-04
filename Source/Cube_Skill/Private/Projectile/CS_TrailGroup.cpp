@@ -4,12 +4,16 @@
 #include "Projectile/CS_TrailGroup.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Components/CS_ElementComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GameplayTagContainer.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "GameFramework/Pawn.h"
 #include "Projectile/CS_CubeProjectile.h"
 #include "Projectile/CS_TrailMark.h"
+#include "Status/CS_StatusTypes.h"
 #include "TimerManager.h"
 
 ACS_TrailGroup::ACS_TrailGroup()
@@ -60,6 +64,11 @@ void ACS_TrailGroup::RegisterMark(ACS_TrailMark* Mark)
 
 	Marks.AddUnique(Mark);
 	Mark->SetOwningGroup(this);
+
+	// 组必须比最后一个点活得久：每登记一个新点就把组寿命刷回 GroupLifetime。
+	// 否则先创建的组会先到期，把飞行后段生成的点一起销毁，
+	// 与“点按各自出生时间到期”冲突。
+	RemainingLifetime = FMath::Max(RemainingLifetime, GroupLifetime);
 }
 
 
@@ -82,6 +91,7 @@ void ACS_TrailGroup::TriggerWholeTrail(ACS_CubeProjectile* Cube, FGameplayTag Cu
 		return;
 	}
 	TriggeredBy.Add(Cube);
+	TriggeringCube = Cube;
 
 	// 广播给整条轨迹上的每个点。
 	// 注意调用的是 ExecuteTrailEffect 而不是 OnCubeOverlap，
@@ -94,9 +104,8 @@ void ACS_TrailGroup::TriggerWholeTrail(ACS_CubeProjectile* Cube, FGameplayTag Cu
 		}
 	}
 
-	// 组自身的寿命也要一起延长，否则组先到期会把所有点销毁，
-	// 紫色特效会在中途被掐断。
-	RemainingLifetime = TriggeredLifetime;
+	// 触发只换色：不再重置组寿命，轨迹按原本的出生时间到期。
+	// （需要"激活后统一延长"时再在这里改。）
 
 	// 进入"已激活"状态：之后经过这条轨迹的敌人都会被僵直
 	bActivated = true;
@@ -160,7 +169,14 @@ void ACS_TrailGroup::ApplyStunToEnemiesInTrail()
 		}
 
 		StunnedEnemies.Add(Enemy);
-		Enemy->ApplyStun(TrailStunDuration);
+
+		// 走"导电"状态而不是直接调 ApplyStun：
+		// 状态的到期由属性组件负责，直接调敌人只会锁住却没人解锁。
+		if (UCS_ElementComponent* Comp = Enemy->FindComponentByClass<UCS_ElementComponent>())
+		{
+			Comp->ApplyStatus(CSElementTags::Conduct(), IgnoredActor.Get(), nullptr, true,
+				TrailStunDuration);
+		}
 	}
 }
 
@@ -237,23 +253,54 @@ void ACS_TrailGroup::ApplyTrailEffectToEnemies(FGameplayTag CubeTag)
 #endif
 	}
 
-	// 只有"雷电"能力触发时才造成雷击伤害。
-	// 其它能力（火焰/自然）撞上来不应莫名扣血 —— 那属于各自元素的独立效果。
-	const FGameplayTag LightningTag =
-		FGameplayTag::RequestGameplayTag(TEXT("CSTags.Cube.Lightning"), /*ErrorIfNotFound=*/false);
-
-	if (!LightningTag.IsValid() || !CubeTag.MatchesTag(LightningTag))
+	// 只有"雷电"能力触发时才产生效果：轨迹是自然属性，
+	// 雷碰到它 = 雷 + 自然 → 导电（整条轨迹上的敌人僵直）。
+	if (!CubeTag.MatchesTag(CSElementTags::Lightning()))
 	{
 		return;
 	}
 
-	// 具体效果：对轨迹范围内的敌人造成雷击伤害（一次性 30 点）。
-	const float ShockDamage = 30.f;
+	ACS_CubeProjectile* SourceCube = TriggeringCube.Get();
+	AActor* SourceActor = SourceCube ? static_cast<AActor*>(SourceCube) : this;
+
+	APawn* InstigatorPawn = SourceCube
+		? SourceCube->GetInstigator()
+		: Cast<APawn>(IgnoredActor.Get());
+	AController* InstigatorController = SourceCube
+		? SourceCube->GetInstigatorController()
+		: (InstigatorPawn ? InstigatorPawn->GetController() : nullptr);
+
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
-		if (Enemy)
+		if (!Enemy)
 		{
-			Enemy->TakeDamage(ShockDamage, FDamageEvent(), nullptr, this);
+			continue;
+		}
+
+		// 先挂一份"仅用于反应"的自然：轨迹本身就是自然属性来源，
+		// 不附带毒 / 减速载荷。
+		if (UCS_ElementComponent* Comp = Enemy->FindComponentByClass<UCS_ElementComponent>())
+		{
+			Comp->ApplyStatus(CSElementTags::Nature(), SourceActor, InstigatorController, false);
+		}
+
+		FCSElementHitContext Context;
+		Context.Target = Enemy;
+		Context.Damage = TrailLightningDamage;
+		Context.ElementTag = CSElementTags::Lightning();
+		Context.DamageSource = SourceActor;
+		Context.InstigatorPawn = InstigatorPawn;
+		Context.InstigatorController = InstigatorController;
+		Context.bApplyPayload = false;
+
+		// 走统一管线：雷 + 自然 → 导电
+		if (SourceCube)
+		{
+			SourceCube->ApplyElementalDamage(Context);
+		}
+		else
+		{
+			UCS_ElementComponent::ApplyElementalHit(Context);
 		}
 	}
 }
@@ -344,13 +391,20 @@ void ACS_TrailGroup::ApplySlowToEnemiesInTrail()
 #endif
 	}
 
-	// 减速由敌人自己管理：这里每 0.5 秒刷新一次，
-	// 敌人只会延长计时，不会重复乘算倍率。
+	// 减速走属性状态：同一敌人反复进入雾里只刷新时长，不会重复乘算倍率
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
-		if (Enemy)
+		if (!Enemy)
 		{
-			Enemy->ApplySlowEffect(TrailSlowRatio, TrailSlowDuration);
+			continue;
+		}
+
+		if (UCS_ElementComponent* Comp = Enemy->FindComponentByClass<UCS_ElementComponent>())
+		{
+			// 减速倍率取自状态表（DA_CS_StatusSet 里的 Slow），
+			// 轨迹只负责决定"作用多久"，避免两处各配一份倍率互相打架。
+			Comp->ApplyStatus(CSElementTags::Slow(), IgnoredActor.Get(), nullptr, true,
+				TrailSlowDuration);
 		}
 	}
 }

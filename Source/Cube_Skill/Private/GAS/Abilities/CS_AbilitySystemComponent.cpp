@@ -42,7 +42,14 @@ void UCS_AbilitySystemComponent::SetAbilityLevel(TSubclassOf<UGameplayAbility> A
 
 void UCS_AbilitySystemComponent::HandleAutoActivatedAbility(const FGameplayAbilitySpec& AbilitySpec)
 {
-	for (const FGameplayTag& Tag : AbilitySpec.Ability->AbilityTags)
+	if (!IsValid(AbilitySpec.Ability))
+	{
+		return;
+	}
+
+	// UE5.5 起 AbilityTags 被判为弃用（C4996），只读要用 GetAssetTags()；
+	// 写入仍走构造函数里的 SetAssetTags()，语义完全等价。
+	for (const FGameplayTag& Tag : AbilitySpec.Ability->GetAssetTags())
 	{
 		//MatchesTagExact：精确匹配，要求完全一样
 		if(Tag.MatchesTagExact(CSTag::CSAbilities::ActivateOnGiven))

@@ -76,16 +76,14 @@ protected:
 		const FVector& DashDirection);
 
 	/**
-	 * 若敌人带有自然标记，则触发僵直并清除标记
+	 * 进入回收时给飞行光环续命
 	 *
-	 * 设计意图：雷 + 自然 = 定身。
-	 * 每次标记只能触发一次僵直（命中瞬间清除），避免持续定身。
+	 * 绑定在基类的 OnStateChanged 上：方块开始 Returning 时重播光环，
+	 * 避免一次性 / 有限时长的特效在回收途中就播完。
+	 * 必须标 UFUNCTION()：AddDynamic / RemoveDynamic 只认反射函数。
 	 */
-	void ApplyStunIfNatureMarked(ACS_EnemyCharacter* Enemy);
-
-	/** 命中带自然标记的敌人时的僵直时长（秒） */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|Stun", meta = (ClampMin = "0.0", Units = "s"))
-	float StunDuration = 3.f;
+	UFUNCTION()
+	void HandleStateChanged();
 
 	// ---------- 伤害 ----------
 
@@ -132,6 +130,18 @@ protected:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|EnemyHit")
 	TObjectPtr<UNiagaraSystem> EnemyHitFX;
+
+	/**
+	 * 命中特效接收敌人骨骼网格的用户参数名。
+	 *
+	 * 新特效（NS_EnemyHit_Lightning_2）用 Sample Skeletal Mesh 采样敌人身体，
+	 * 该数据接口绑到用户参数后，如果没人给这个参数赋值就采不到任何东西。
+	 * 生成特效时会把敌人的 SkeletalMeshComponent 写进这个参数
+	 * （数据接口只认组件 / Actor，不认 USkeletalMesh 资源）。
+	 * 资产里没有该参数时自动跳过，不影响老特效。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|EnemyHit")
+	FName EnemyHitFXMeshParam = FName(TEXT("User.Skeletal Mesh"));
 
 	/** 命中特效是否三轴等比缩放（关闭后使用下面的 XYZ 分轴值） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|LightningCube|FX|EnemyHit")

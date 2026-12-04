@@ -6,6 +6,8 @@
 
 class UBoxComponent;
 class UNiagaraComponent;
+class UNiagaraSystem;
+class UParticleSystem;
 class UParticleSystemComponent;
 class USceneComponent;
 
@@ -74,6 +76,19 @@ protected:
 	/** Niagara 特效槽；默认空，蓝图里再配。 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|FirePillar|FX")
 	TObjectPtr<UNiagaraComponent> PillarFX;
+
+	/**
+	 * 火柱 Cascade 资产，蓝图类默认值面板改这里，BeginPlay 时套到 PillarCascadeFX 组件。
+	 *
+	 * 火柱是动画通知按 FirePillarActorClass 生成的，类上必须有可配的资产入口，
+	 * 否则只能在组件细节里翻，容易漏配。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|FirePillar|FX")
+	TObjectPtr<UParticleSystem> PillarCascadeFXAsset;
+
+	/** 火柱 Niagara 资产，同样在类默认值面板配，BeginPlay 时套到 PillarFX 组件。 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|FirePillar|FX")
+	TObjectPtr<UNiagaraSystem> PillarFXAsset;
 
 	/** 沿敌人前方喷出的长度。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirePillar", meta = (ClampMin = "10.0", Units = "cm", DisplayName = "长度"))

@@ -9,29 +9,6 @@
 #include "NiagaraSystem.h"
 #include "Particles/ParticleSystem.h"
 
-namespace LightningBlinkPortalNotifyLocals
-{
-	ECS_LightningTeleportMode ResolveBlinkMode(UBlackboardComponent* Blackboard, FName KeyName, ECS_LightningTeleportMode Fallback)
-	{
-		if (!Blackboard || KeyName == NAME_None)
-		{
-			return Fallback;
-		}
-
-		switch (Blackboard->GetValueAsInt(KeyName))
-		{
-		case 0:
-			return ECS_LightningTeleportMode::RandomOther;
-		case 1:
-			return ECS_LightningTeleportMode::ReturnCurrent;
-		case 2:
-			return ECS_LightningTeleportMode::ReturnFirst;
-		default:
-			return Fallback;
-		}
-	}
-}
-
 void UCS_LightningBlinkPortalNotify::Notify(
 	USkeletalMeshComponent* MeshComp,
 	UAnimSequenceBase* Animation,
@@ -57,7 +34,7 @@ void UCS_LightningBlinkPortalNotify::Notify(
 	}
 
 	FCS_LightningBlinkParams Params;
-	Params.Mode = LightningBlinkPortalNotifyLocals::ResolveBlinkMode(Blackboard, BlinkModeKeyName, FallbackMode);
+	Params.Mode = CS_ResolveBlinkModeFromBlackboard(Blackboard, BlinkModeKeyName, FallbackMode);
 	Params.CurrentAnchorIndexKeyName = CurrentAnchorIndexKeyName;
 	Params.PendingBlinkAnchorIndexKeyName = PendingBlinkAnchorIndexKeyName;
 	Params.HasPendingBlinkAnchorKeyName = HasPendingBlinkAnchorKeyName;

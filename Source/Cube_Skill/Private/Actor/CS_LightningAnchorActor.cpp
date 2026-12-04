@@ -91,6 +91,10 @@ void ACS_LightningAnchorActor::ApplyVisualScale()
 		return;
 	}
 
-	const float S = FMath::Max(MeshUniformScale, 0.01f);
-	AnchorMesh->SetRelativeScale3D(FVector(S, S, S * 2.f));
+	// 完全按 MeshScale 套用，避免再写死某一轴比例
+	const FVector S(
+		FMath::Max(MeshScale.X, 0.01f),
+		FMath::Max(MeshScale.Y, 0.01f),
+		FMath::Max(MeshScale.Z, 0.01f));
+	AnchorMesh->SetRelativeScale3D(S);
 }

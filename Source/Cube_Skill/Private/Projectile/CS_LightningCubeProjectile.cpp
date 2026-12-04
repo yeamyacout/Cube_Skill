@@ -10,14 +10,18 @@
 #include "DrawDebugHelpers.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "NiagaraTypes.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
+
+DEFINE_LOG_CATEGORY_STATIC(LogCSLightningFX, Log, All);
 
 namespace
 {
@@ -32,38 +36,7 @@ namespace
 
 	/** 距离小于该值（cm）视为同一点，避免除零和退化扫掠 */
 	constexpr float MinValidDistance = 1.f;
-
-	/**
-	 * 延长特效存活时间后自动销毁
-	 *
-	 * 用【世界】作为定时器 owner，而不是方块：
-	 * 方块回收完成后会立即 Destroy()，以方块为 owner 的定时器会一起失效，
-	 * 导致特效永远收不到销毁指令（表现为"特效一直留在敌人身上"）。
-	 */
-	void ScheduleDestroyNiagara(UWorld* World, UNiagaraComponent* Comp, float Delay)
-	{
-		if (!World || !Comp)
-		{
-			return;
-		}
-
-		TWeakObjectPtr<UNiagaraComponent> WeakComp(Comp);
-		FTimerHandle Handle;
-		World->GetTimerManager().SetTimer(
-			Handle,
-			FTimerDelegate::CreateWeakLambda(World, [WeakComp]()
-			{
-				if (UNiagaraComponent* C = WeakComp.Get())
-				{
-					C->Deactivate();
-					C->DestroyComponent();
-				}
-			}),
-			Delay,
-			/*bLoop=*/false);
-	}
 }
-
 
 ACS_LightningCubeProjectile::ACS_LightningCubeProjectile()
 {
@@ -135,11 +108,17 @@ void ACS_LightningCubeProjectile::BeginPlay()
 			/*bAutoDestroy=*/false,
 			/*bAutoActivate=*/true);
 	}
+
+	// 方块进入回收时给光环续命，保证回收全程都有特效（见 HandleStateChanged）
+	OnStateChanged.AddDynamic(this, &ACS_LightningCubeProjectile::HandleStateChanged);
 }
 
 
 void ACS_LightningCubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// 销毁前解绑，避免委托里残留已失效的 this
+	OnStateChanged.RemoveDynamic(this, &ACS_LightningCubeProjectile::HandleStateChanged);
+
 	if (FlightAuraComponent)
 	{
 		FlightAuraComponent->Deactivate();
@@ -151,6 +130,32 @@ void ACS_LightningCubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReas
 }
 
 
+void ACS_LightningCubeProjectile::HandleStateChanged()
+{
+	// 只在实际进入回收时续命：
+	//   飞到最大距离 → Returning；撞墙/撞物 → Blocked → Returning。
+	// 不在 Blocked 里处理，避免撞墙时连续重置两次造成闪烁。
+	const ECSProjectileState CurrentState = GetProjectileState();
+	if (CurrentState != ECSProjectileState::Returning)
+	{
+		return;
+	}
+
+	if (!FlightAuraComponent)
+	{
+		return;
+	}
+
+	// 重新开始播放：回收要飞几秒，一次性/有限时长的系统只播一遍的话
+	// 半路就空了，这里从回收入口强制重播，覆盖到方块销毁。
+	FlightAuraComponent->Activate(/*bReset=*/true);
+
+	UE_LOG(LogCSLightningFX, Log,
+		TEXT("[雷电] %s 进入回收，飞行光环重新激活以覆盖回收全程"),
+		*GetNameSafe(this));
+}
+
+
 void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 {
 	if (!Enemy)
@@ -159,26 +164,10 @@ void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 	}
 
 	// 基类已完成范围扫描，这里只需处理「被扫到的这一个敌人」
-	Enemy->TakeDamage(LightningDamage, FDamageEvent(), nullptr, this);
+	ApplyElementalDamage(MakeElementHit(Enemy, LightningDamage, CSElementTags::Lightning()));
 	SpawnEnemyHitEffects(Enemy);
 
-	// 雷击 + 自然标记 = 僵直（雷电"定住"带自然属性的敌人）
-	ApplyStunIfNatureMarked(Enemy);
-}
-
-
-void ACS_LightningCubeProjectile::ApplyStunIfNatureMarked(ACS_EnemyCharacter* Enemy)
-{
-	if (!Enemy || !Enemy->HasNatureMark())
-	{
-		return;
-	}
-
-	// 命中瞬间就清除标记：保证一次标记只触发一次僵直，
-	// 不会因为雷电在同一位置反复扫描而持续定身。
-	Enemy->ClearNatureMark();
-
-	Enemy->ApplyStun(StunDuration);
+	// 雷 + 自然 = 导电僵直：由属性组件的反应表处理，这里不再单独判断标记
 }
 
 
@@ -423,6 +412,54 @@ void ACS_LightningCubeProjectile::SpawnEnemyHitEffects(ACS_EnemyCharacter* Enemy
 	Comp->SetNiagaraVariableFloat(TEXT("ScaleY"), EffectScale.Y);
 	Comp->SetNiagaraVariableFloat(TEXT("ScaleZ"), EffectScale.Z);
 
+	// 骨骼网格没开 CPU Access 时，Niagara 的三角面/顶点采样函数会被直接解绑，
+	// 采样位置全为 0，表现就是电弧缩在敌人脚底。这里提前点破，省得再去翻 Niagara 日志。
+	if (USkeletalMesh* MeshAsset = (EnemyChar && EnemyChar->GetMesh())
+		? EnemyChar->GetMesh()->GetSkeletalMeshAsset()
+		: nullptr)
+	{
+		static TSet<const USkeletalMesh*> WarnedNoCPUAccess;
+		if (!WarnedNoCPUAccess.Contains(MeshAsset))
+		{
+			bool bAnyLODAllowsCPUAccess = false;
+			for (int32 LODIndex = 0; LODIndex < MeshAsset->GetLODNum(); ++LODIndex)
+			{
+				const FSkeletalMeshLODInfo* LODInfo = MeshAsset->GetLODInfo(LODIndex);
+				if (LODInfo && LODInfo->bAllowCPUAccess)
+				{
+					bAnyLODAllowsCPUAccess = true;
+					break;
+				}
+			}
+
+			if (!bAnyLODAllowsCPUAccess)
+			{
+				WarnedNoCPUAccess.Add(MeshAsset);
+				UE_LOG(LogCSLightningFX, Warning,
+					TEXT("[雷电] 敌人骨骼网格 %s 的所有 LOD 都没开 Allow CPU Access，"
+						 "Niagara 骨骼采样拿不到三角形数据，电弧会全部塌在脚底。请在 LOD Settings 里勾上。"),
+					*MeshAsset->GetName());
+			}
+		}
+	}
+
+	// 新特效用 Sample Skeletal Mesh 采样敌人身体。该数据接口只认
+	// SkeletalMeshComponent / SkeletalMeshActor / Actor，所以直接把敌人的网格组件喂进去。
+	// 只有资产里真存在这个用户参数才写值；没有就直接跳过，老特效不受影响。
+	if (!EnemyHitFXMeshParam.IsNone() && EnemyChar && EnemyChar->GetMesh())
+	{
+		TArray<FNiagaraVariable> UserParams;
+		FX->GetExposedParameters().GetParameters(UserParams);
+
+		const bool bHasMeshParam = UserParams.ContainsByPredicate(
+			[this](const FNiagaraVariable& Param) { return Param.GetName() == EnemyHitFXMeshParam; });
+
+		if (bHasMeshParam)
+		{
+			Comp->SetVariableObject(EnemyHitFXMeshParam, EnemyChar->GetMesh());
+		}
+	}
+
 	ScheduleDestroyNiagara(World, Comp, EnemyHitFXDuration);
 }
 
@@ -575,7 +612,7 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 				continue;
 			}
 
-			Target->TakeDamage(TeleportPathDamage, FDamageEvent(), nullptr, this);
+			ApplyElementalDamage(MakeElementHit(Target, TeleportPathDamage, CSElementTags::Lightning()));
 			SpawnEnemyHitEffects(Target);
 		}
 	}
