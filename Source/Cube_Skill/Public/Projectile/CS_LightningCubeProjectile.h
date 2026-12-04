@@ -75,6 +75,16 @@ protected:
 	void SpawnSplinePathEffect(const FVector& FromLocation, const FVector& FinalLocation,
 		const FVector& DashDirection);
 
+	/**
+	 * 方块状态变化回调
+	 *
+	 * 方块飞到最大距离或撞墙后进入回收，飞行光环若已经播完，
+	 * 这里重新激活一次，让它跟着方块飞回玩家，直到方块销毁。
+	 * 这样"发射到头"时特效不会直接断掉，而是覆盖回收全程。
+	 */
+	UFUNCTION()
+	void HandleStateChanged();
+
 	// ---------- 伤害 ----------
 
 	/**

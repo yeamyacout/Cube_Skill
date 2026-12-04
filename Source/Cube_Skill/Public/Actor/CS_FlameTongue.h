@@ -18,8 +18,8 @@ DECLARE_DYNAMIC_MULTICAST_DELEGATE_ThreeParams(FCSOnFlameTongueHit, ACS_EnemyCha
  * 火舌参数
  *
  * 单条火舌的完整配置。
- * 挂载在方块上的火舌用 BP_FireTougue 里自己的这份；
- * 只有 Spawn 兜底的火舌才由火焰方块把 FlameSettings 传进来。
+ * 参数由火焰方块在 InitFlameTongue 时统一传入（以 FlameSettings 为准）；
+ * BP_FireTougue 上的这份会被覆盖，调参请去 BP_FireCube。
  */
 USTRUCT(BlueprintType)
 struct FCSFlameTongueSettings

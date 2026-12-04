@@ -29,7 +29,7 @@ ACS_LightningAnchorActor::ACS_LightningAnchorActor()
 	}
 
 	AnchorFX = CreateDefaultSubobject<UNiagaraComponent>(TEXT("AnchorFX"));
-	AnchorFX->SetupAttachment(AnchorRoot);
+	AnchorFX->SetupAttachment(AnchorMesh);
 	AnchorFX->SetAutoActivate(true);
 
 	// 编辑器里好选中

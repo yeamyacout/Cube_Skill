@@ -42,15 +42,16 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	SourceActor = InSource;
 	InstigatorController = InInstigator;
 
+	// 参数以生成方（火焰方块）的 FlameSettings 为准；
+	// BP_FireTougue 上的 Settings 会被这里覆盖，调参请去 BP_FireCube。
+	Settings = InSettings;
+
 	// 生成者就是伤害归属的「主人」；方块被销毁时火舌也能感知
 	SetOwner(InSource);
 
 	Direction = InDirection.GetSafeNormal();
 	if (bApplyDirection)
 	{
-		// Spawn 兜底的火舌：用生成方传入的参数覆盖
-		Settings = InSettings;
-
 		if (Direction.IsNearlyZero())
 		{
 			Direction = GetActorForwardVector();
@@ -62,7 +63,7 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	else
 	{
 		// 挂在方块上的火舌：保留 BP 摆好的相对朝向，
-		// 参数也用 BP_FireTougue 里自己的 Settings，而不是方块统一传入的。
+		// 方向由整个方块的旋转决定，不再单独改这里
 		Direction = GetActorForwardVector();
 	}
 }
@@ -136,9 +137,6 @@ void ACS_FlameTongue::DamageTick()
 		return;
 	}
 
-	// 先画判定体，方便在 PIE 里对齐胶囊和实际伤害范围
-	DrawDebugCapsuleIfNeeded();
-
 	// 生成者已经没了：火舌自动停，避免悬空 timer
 	if (!SourceActor.IsValid())
 	{
@@ -148,6 +146,9 @@ void ACS_FlameTongue::DamageTick()
 
 	TSet<AActor*> TargetsThisTick;
 	CollectTargets(TargetsThisTick);
+
+	// 和这次伤害判定同一时刻显示判定区；寿命跟随 DamageInterval，保持常亮
+	DrawDebugCapsuleIfNeeded();
 
 	for (AActor* Target : TargetsThisTick)
 	{
