@@ -17,6 +17,8 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Engine/World.h"
 #include "Components/CS_CubeRotationComponent.h"
+#include "Components/CS_HealthComponent.h"
+#include "Engine/DamageEvents.h"
 
 void ACS_PlayerController::SetupInputComponent()
 {
@@ -53,6 +55,14 @@ void ACS_PlayerController::SetupInputComponent()
 	//   Triggered：按住期间每帧都触发 -> 一次点击可能连发多颗
 	//   Started  ：只在按下的瞬间触发一次 -> 正好符合"点一下扔一个"
 	EnhancedInputComponent->BindAction(PrimaryAction, ETriggerEvent::Started, this, &ACS_PlayerController::Primary);
+
+	// 调试：K 键自杀，用来验证读档点复活流程
+	// 用最原始的按键绑定（不走 Enhanced Input），这样不需要额外建 IA 资产
+	if (UInputComponent* RawInput = InputComponent)
+	{
+		RawInput->BindKey(EKeys::K, IE_Pressed, this, &ACS_PlayerController::DebugKillPlayer);
+	}
+
 	// ---------- 方块翻转 ----------
 	// IA 资产路径写死只是兜底：蓝图里配了 FlipRightAction / FlipForwardAction 就以蓝图为准。
 	if (!IsValid(FlipRightAction))
@@ -107,6 +117,33 @@ void ACS_PlayerController::ToggleDefaultProjectile()
 		CurrentProjectileIndex = -1;
 		bUsingDefaultProjectile = true;
 	}
+}
+
+
+void ACS_PlayerController::DebugKillPlayer()
+{
+	APawn* MyPawn = GetPawn();
+	if (!MyPawn)
+	{
+		return;
+	}
+
+	UCS_HealthComponent* Health = MyPawn->FindComponentByClass<UCS_HealthComponent>();
+	if (!Health)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[调试] 玩家没有 HealthComponent，无法自杀"));
+		return;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[调试] 手动杀死玩家（K 键），当前血量 %.1f / %.1f"),
+		Health->GetHealth(), Health->GetMaxHealth());
+
+	// 直接走 HealthComponent 的 ApplyDamage，绕开 Actor 层的 bCanBeDamaged / 伤害过滤，
+	// 保证一定能打死（调试用途，不需要走正常伤害管线）
+	Health->ApplyDamage(Health->GetMaxHealth() * 10.f, MyPawn);
+
+	UE_LOG(LogTemp, Log, TEXT("[调试] 伤害后血量 %.1f，已死亡 = %s"),
+		Health->GetHealth(), Health->IsDead() ? TEXT("是") : TEXT("否"));
 }
 
 

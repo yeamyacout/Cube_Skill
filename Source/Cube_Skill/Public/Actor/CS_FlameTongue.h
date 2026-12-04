@@ -86,6 +86,53 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|FlameTongue")
 	void StopFlame();
 
+	/**
+	 * 配置 Niagara 特效参数，让视觉范围与胶囊判定对齐
+	 *
+	 * 新特效 NS_Sprayer_Flame 用 User.Distance 控制喷射长度，
+	 * 这里按胶囊实际尺寸换算，避免"看着喷到但打不到"。
+	 */
+	void ConfigureFXParameters();
+
+	/**
+	 * 每帧把喷射特效对齐到火舌当前朝向
+	 *
+	 * 方块飞行中会旋转，火舌挂在上面对向随之变化；
+	 * 参照自然方块两侧喷毒的做法，每帧同步一次，
+	 * 保证"方块转到哪，火就往哪喷"。
+	 */
+	virtual void Tick(float DeltaSeconds) override;
+
+	/**
+	 * 是否绘制火舌的伤害判定范围
+	 *
+	 * 开启后在场景里画出实际的胶囊判定体：
+	 *   灰色 = 没扫到目标
+	 *   红色 = 正在造成伤害
+	 * 用的是 CollectTargets 里同一份胶囊，画的就是实际生效的范围。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue|Debug")
+	bool bShowDebugDraw = false;
+
+	// ---------- 特效朝向补偿 ----------
+
+	/**
+	 * 喷射特效相对火舌的朝向补偿（度）
+	 *
+	 * 火舌 Actor 用 +X 表示喷射方向，但 NS_Sprayer_Flame 原本是
+	 * 给角色手持喷火器用的，喷射锥轴不是 +X。
+	 * 这里给组件一个相对旋转把喷口掰正；
+	 * 如果发现有角度偏差，直接调这三个值即可，不用改代码。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue|FX")
+	float FXRelativePitch = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue|FX")
+	float FXRelativeYaw = 0.f;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FlameTongue|FX")
+	float FXRelativeRoll = 0.f;
+
 	UFUNCTION(BlueprintPure, Category = "CS|FlameTongue")
 	bool IsFlameActive() const { return bActive; }
 

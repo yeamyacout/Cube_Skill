@@ -119,12 +119,23 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
+
+	/**
+	 * 比 BeginPlay 更早执行：此时 Actor 还在地图摆放的位置，
+	 * AI 控制器尚未开始寻路。出生点在这里记录才准确。
+	 */
+	virtual void PostInitializeComponents() override;
 	virtual void Landed(const FHitResult& Hit) override;
 	
 	
 	void GiveStartupAbilities();
 
 private:
+	/** 出生点缓存（BeginPlay 时记录，供读档点复活使用） */
+	FVector SpawnLocationCache = FVector::ZeroVector;
+	FRotator SpawnRotationCache = FRotator::ZeroRotator;
+	bool bSpawnCacheValid = false;
+
 	UPROPERTY(VisibleAnywhere)
 	TObjectPtr<UCS_AbilitySystemComponent> CS_AbilitySystemComponent;
 
@@ -241,6 +252,32 @@ public:
 	/** 是否正在被外力推动 */
 	UFUNCTION(BlueprintPure, Category = "CS|Combat")
 	bool HasKnockbackVelocityOverride() const { return bUseKnockbackVelocityOverride; }
+
+	/**
+	 * 出生点位置（第一次 BeginPlay 时记录）
+	 *
+	 * 读档点复活敌人要用它：魂类做法是让怪回到关卡里摆放的位置，
+	 * 而不是玩家存档时它追到哪儿了。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Spawn")
+	FVector GetSpawnLocationCached() const { return SpawnLocationCache; }
+
+	/** 出生点朝向 */
+	UFUNCTION(BlueprintPure, Category = "CS|Spawn")
+	FRotator GetSpawnRotationCached() const { return SpawnRotationCache; }
+
+	/**
+	 * 让敌人从死亡状态复活过来
+	 *
+	 * 只调 HealthComponent->ResetHealth() 是不够的：
+	 * 击退时把行为树 StopLogic 掉了，死亡期间也不会自动恢复，
+	 * 所以复活后敌人会站着不动。这里把 AI、移动、碰撞一并还原。
+	 *
+	 * @param NewLocation  复活位置（一般传出生点）
+	 * @param NewRotation  复活朝向
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Spawn")
+	void ReviveEnemy(const FVector& NewLocation, const FRotator& NewRotation);
 
 private:
 

@@ -33,6 +33,19 @@ UAbilitySystemComponent* ACS_EnemyCharacter::GetAbilitySystemComponent() const
 	return CS_AbilitySystemComponent;
 }
 
+void ACS_EnemyCharacter::PostInitializeComponents()
+{
+	Super::PostInitializeComponents();
+
+	// 在这里记录出生点：比 BeginPlay 更早，AI 控制器还没开始寻路，
+	// 拿到的就是地图里摆放的原始位置。
+	// （放在 BeginPlay 会记录成"已经开始追玩家"的位置，导致复活位置偏移）
+	SpawnLocationCache = GetActorLocation();
+	SpawnRotationCache = GetActorRotation();
+	bSpawnCacheValid = true;
+}
+
+
 void ACS_EnemyCharacter::BeginPlay()
 {
 	Super::BeginPlay();
@@ -512,4 +525,68 @@ void ACS_EnemyCharacter::ClearSlowEffect()
 	}
 
 	SlowOriginalSpeed = 0.f;
+}
+
+void ACS_EnemyCharacter::ReviveEnemy(const FVector& NewLocation, const FRotator& NewRotation)
+{
+	// ---------- 1. 血量复活 ----------
+	// ResetHealth 会清 bIsDead 标记，并重新打开自动回血 Tick
+	if (UCS_HealthComponent* Health = FindComponentByClass<UCS_HealthComponent>())
+	{
+		Health->ResetHealth();
+	}
+
+	// ---------- 2. 回到出生点 ----------
+	SetActorLocationAndRotation(NewLocation, NewRotation,
+		/*bSweep=*/false, nullptr, ETeleportType::TeleportPhysics);
+
+	// ---------- 3. 恢复移动能力 ----------
+	// 击退时会切到掉落/类飞行状态，死亡后又没人切回来，
+	// 不还原的话敌人会悬空或不响应寻路移动。
+	if (UCharacterMovementComponent* MoveComp = GetCharacterMovement())
+	{
+		MoveComp->SetMovementMode(MOVE_Walking);
+		MoveComp->StopMovementImmediately();
+		MoveComp->GravityScale = SavedGravityScale > 0.f ? SavedGravityScale : 1.f;
+	}
+
+	// ---------- 4. 恢复碰撞与可见 ----------
+	// 死亡表现可能关掉了这些（例如播放倒地动画时隐藏碰撞），复活必须还原
+	SetActorHiddenInGame(false);
+	SetActorEnableCollision(true);
+
+	// ---------- 5. 重启行为树 ----------
+	// 这是"复活后站着不动"的根本原因：
+	// 击退时调了 Brain->StopLogic()，它不会自己恢复。
+	if (AAIController* AI = Cast<AAIController>(GetController()))
+	{
+		if (UBrainComponent* Brain = AI->GetBrainComponent())
+		{
+			// StopLogic 之后必须用 RestartLogic 才会重新跑行为树
+			Brain->RestartLogic();
+		}
+		AI->SetActorTickEnabled(true);
+	}
+
+	// 清掉击退状态残留，避免下一帧又被旧的推力覆盖
+	bUseKnockbackVelocityOverride = false;
+
+	// ---------- 6. 恢复受击能力 ----------
+	// 这是"复活后打不死"的关键：死亡流程里若把 Actor 设成不可受伤，
+	// 光 ResetHealth 复活血量是不够的——伤害在到达 HealthComponent 前就被丢弃。
+	SetCanBeDamaged(true);
+
+	UE_LOG(LogTemp, Log, TEXT("[敌人] %s 已复活并恢复 AI"), *GetName());
+
+	// 复活后立刻打印一次状态，用来确认到底是哪一项没恢复好
+	if (UCS_HealthComponent* H = FindComponentByClass<UCS_HealthComponent>())
+	{
+		UE_LOG(LogTemp, Log,
+			TEXT("[敌人]   复活状态: 血量 %.0f/%.0f, 已死亡=%s, 碰撞=%s, 隐藏=%s, CanBeDamaged=%s"),
+			H->GetHealth(), H->GetMaxHealth(),
+			H->IsDead() ? TEXT("是") : TEXT("否"),
+			GetActorEnableCollision() ? TEXT("开") : TEXT("关"),
+			IsHidden() ? TEXT("是") : TEXT("否"),
+			CanBeDamaged() ? TEXT("是") : TEXT("否"));
+	}
 }

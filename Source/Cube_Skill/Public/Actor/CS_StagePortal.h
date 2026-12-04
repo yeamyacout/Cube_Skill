@@ -1,0 +1,163 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CS_StagePortal.generated.h"
+
+class USphereComponent;
+class UStaticMeshComponent;
+class UNiagaraComponent;
+class UNiagaraSystem;
+class ACS_EnemyCharacter;
+
+/**
+ * 关卡出口光圈
+ *
+ * 玩法设计：
+ *   击杀 BOSS 之前完全隐藏，BOSS 一死就地亮起；
+ *   玩家走进光圈即切换到下一关。
+ *
+ * 为什么监听生命组件而不是自己数敌人：
+ *   CS_HealthComponent 已经有 OnDeath 委托，且保证只广播一次；
+ *   直接绑定它比每帧轮询敌人数量更准，也不会漏掉"被打死后尸体还在"的情况。
+ *
+ * 摆放方式：
+ *   在每个关卡需要的位置放一个，然后在细节面板里指定：
+ *     · BossActor   场景里的那个 BOSS（拖进来）
+ *     · NextLevelName  下一关路径
+ */
+UCLASS()
+class CUBE_SKILL_API ACS_StagePortal : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ACS_StagePortal();
+
+	/** BOSS 是否已死亡（光圈是否已激活） */
+	UFUNCTION(BlueprintPure, Category = "CS|Portal")
+	bool IsPortalActive() const { return bPortalActive; }
+
+	/** 手动激活光圈（BOSS 死亡外的其他触发方式可用） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Portal")
+	void ActivatePortal();
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	/**
+	 * 检查光圈特效是否还在播放，停了就重启
+	 *
+	 * 传送门特效多数是一次性爆发，播完即空。
+	 * 这里在激活后每帧检查一次，实现"一直亮着"的效果。
+	 */
+	void MaintainPortalFX(float DeltaSeconds);
+
+	/** 玩家进入光圈 */
+	UFUNCTION()
+	void HandlePlayerEnter(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep,
+		const FHitResult& SweepResult);
+
+	/** BOSS 死亡回调 */
+	UFUNCTION()
+	void HandleBossDeath(AActor* DamageCauser);
+
+	/** 自动查找场景里的 BOSS（BossActor 未指定时使用） */
+	void AutoFindBoss();
+
+	// ---------- 组件 ----------
+
+	/** 触发范围：玩家进入这里就切场景 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Portal")
+	TObjectPtr<USphereComponent> TriggerVolume;
+
+	/** 视觉表现（可替换成任意网格） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Portal")
+	TObjectPtr<UStaticMeshComponent> PortalMesh;
+
+	/** 光圈特效（可选） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Portal")
+	TObjectPtr<UNiagaraComponent> PortalFXComp;
+
+	// ---------- 配置 ----------
+
+	/**
+	 * 本关的 BOSS
+	 *
+	 * 在关卡里把 BOSS 拖到这个字段上。
+	 * 留空时 BeginPlay 会自动找场景里的 ACS_EnemyCharacter 作为 BOSS。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|Portal")
+	TObjectPtr<ACS_EnemyCharacter> BossActor;
+
+	/**
+	 * 下一关的关卡名
+	 *
+	 * 例如 Dark_Castle 的地图在 /Game/Dark_Castle/Maps/level，
+	 * 就填 "Dark_Castle/Maps/level"（不要带 /Game/ 前缀和 .umap 后缀）。
+	 * 留空表示这是最后一关，玩家进入后不做任何事。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal")
+	FString NextLevelName;
+
+	/** 触发半径（cm），玩家进入该范围即切换 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal", meta = (ClampMin = "10.0", Units = "cm"))
+	float TriggerRadius = 150.f;
+
+	/** 光圈特效资源（可选，留空则只有网格） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal")
+	TObjectPtr<UNiagaraSystem> PortalFX;
+
+	/**
+	 * 光圈特效的缩放倍数
+	 *
+	 * 1.0 = 资产原始大小。
+	 * 有些传送门特效本身做得很大/很小，用它统一调整到合适观感。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal|FX", meta = (ClampMin = "0.01"))
+	float PortalFXScale = 1.f;
+
+	/**
+	 * 光圈特效是否循环播放
+	 *
+	 * 开启（默认）：特效播完自动重启，光圈一直亮着等玩家进入。
+	 * 关闭：只播一次，播完就消失（除非特效自身已设为无限循环）。
+	 *
+	 * 为什么需要它：不少传送门特效是一次性爆发（Spawn Burst），
+	 * 播完就空，画面上看起来"光圈只闪了一下"。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal|FX")
+	bool bLoopPortalFX = true;
+
+	/**
+	 * 循环重启的间隔（秒）
+	 *
+	 * 仅在 bLoopPortalFX 开启时生效：特效停止后等待这么久再重启。
+	 * 设得太小会连续触发重启造成闪烁，0.1~0.5 之间比较合适。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal|FX", meta = (ClampMin = "0.0", Units = "s"))
+	float PortalFXRestartDelay = 0.2f;
+
+	/** 未激活时是否隐藏（需求：完全隐藏，BOSS 死后才出现） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal")
+	bool bHideWhenInactive = true;
+
+	/** 圆圈颜色（未激活时的调试色，激活后用于发光） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal")
+	FLinearColor ActiveColor = FLinearColor(0.2f, 0.8f, 1.f, 1.f);
+
+private:
+	/** 光圈是否已激活 */
+	bool bPortalActive = false;
+
+	/** 是否已触发过切换（防止重复） */
+	bool bTravelled = false;
+
+	/** 距上次重启特效的累计时间 */
+	float FXRestartElapsed = 0.f;
+};

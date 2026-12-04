@@ -1,0 +1,140 @@
+// Fill out your copyright notice in the Description page of Project Settings.
+
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "CS_ArenaBarrier.generated.h"
+
+class UBoxComponent;
+class ACS_EnemyCharacter;
+
+/**
+ * Boss 房空气墙
+ *
+ * 放在 Boss 房【门内】。玩家走进触发区就在身后升起一道看不见的墙，
+ * Boss 被打死后墙消失。
+ *
+ * 为什么要和存档点分开：
+ *   存档点要摆在门外、墙要摆在门内，两个位置不同。
+ *   合成一个 Actor 时要靠偏移量算位置，一旦朝向摆反就会把玩家卡在门外进不来。
+ *   拆开后各摆各的，位置一眼可见，不会互相干扰。
+ *
+ * 触发区的摆法：
+ *   让触发区盖住门口内侧。玩家穿过去之后墙才在身后生成，
+ *   所以不会出现"墙挡在自己前面进不去"的情况。
+ */
+UCLASS()
+class CUBE_SKILL_API ACS_ArenaBarrier : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	ACS_ArenaBarrier();
+
+	/** 升起空气墙 */
+	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier")
+	void RaiseBarrier();
+
+	/** 落下空气墙 */
+	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier")
+	void LowerBarrier();
+
+	/** 墙是否升起中 */
+	UFUNCTION(BlueprintPure, Category = "CS|ArenaBarrier")
+	bool IsBarrierUp() const { return bBarrierUp; }
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+	virtual void Tick(float DeltaSeconds) override;
+
+	/** 玩家进入触发区（只记录，不升墙） */
+	UFUNCTION()
+	void HandleBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep,
+		const FHitResult& SweepResult);
+
+	/**
+	 * 玩家离开触发区 —— 真正的升墙时机
+	 *
+	 * 为什么要等"离开"而不是"进入"：
+	 *   进入时无法判断玩家是往房间走还是在门口探个头就退。
+	 *   等到离开时再看他在墙的哪一侧，就知道他是不是真的进屋了。
+	 */
+	UFUNCTION()
+	void HandleEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex);
+
+	/** 判断某个位置是否在空气墙的"房间内侧" */
+	bool IsInsideRoom(const FVector& WorldLocation) const;
+
+	/** Boss 死亡 -> 解除 */
+	UFUNCTION()
+	void HandleBossDeath(AActor* DamageCauser);
+
+	/** 按当前状态开关碰撞 */
+	void RefreshBarrier();
+
+	// ---------- 组件 ----------
+
+	/** 触发区（根）：玩家走进来就升起墙 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ArenaBarrier")
+	TObjectPtr<UBoxComponent> TriggerBox;
+
+	/** 空气墙：完全不可见，只做阻挡 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ArenaBarrier")
+	TObjectPtr<UBoxComponent> BarrierWall;
+
+	// ---------- 配置 ----------
+
+	/** 触发区半尺寸（cm）：建议盖住整个门口内侧 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
+	FVector TriggerExtent = FVector(200.f, 200.f, 150.f);
+
+	/** 空气墙半尺寸（cm）：厚度写小一点，宽度/高度对齐门洞 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
+	FVector BarrierExtent = FVector(20.f, 300.f, 250.f);
+
+	/** 空气墙相对本 Actor 的偏移：默认放在触发区后方（-X） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
+	FVector BarrierOffset = FVector(-200.f, 0.f, 0.f);
+
+	/** 本场的 Boss：它死了就解除阻挡。留空则只能手动 LowerBarrier 解除 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	TObjectPtr<ACS_EnemyCharacter> BossActor;
+
+	/**
+	 * 是否与同关卡的其他空气墙联动
+	 *
+	 * 开启（默认）：任一入口被触发时，本关卡所有空气墙一起升起/落下。
+	 * Boss 房有两个以上入口时必须开启——否则玩家从 A 口进来，
+	 * B 口还是空的，可以直接绕到另一个口跑出房间。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	bool bLinkWithOtherBarriers = true;
+
+	/** 在视口里画出触发区（橙）与空气墙（红），调位置用 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Debug")
+	bool bShowDebugShapes = true;
+
+protected:
+	/**
+	 * 让关卡内所有空气墙一起动作
+	 *
+	 * @param bRaise true = 全部升起，false = 全部落下
+	 */
+	void ApplyToAllBarriers(bool bRaise);
+
+private:
+	/** 墙是否升起中 */
+	bool bBarrierUp = false;
+
+	/** Boss 是否已被击败 */
+	bool bBossDefeated = false;
+
+	// ApplyToAllBarriers 需要直接读写同类的其他实例，
+	// 这里把两个状态与刷新函数对同类内部可见（C++ 的同类访问权限天然允许，
+	// 声明在此仅作说明，无需 friend）。
+	friend class ACS_ArenaBarrier;
+};

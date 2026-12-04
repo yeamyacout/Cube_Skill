@@ -111,6 +111,17 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Projectile|Switch")
 	bool IsUsingDefaultProjectile() const { return bUsingDefaultProjectile; }
 
+	/**
+	 * 读取已解锁的可切换方块列表
+	 *
+	 * 给读档点用：复活时要把玩家当时拥有的方块恢复回去。
+	 * 不暴露可写引用，避免外部直接改这个数组绕过正常的解锁流程。
+	 */
+	const TArray<TSubclassOf<ACS_CubeProjectile>>& GetSwitchableProjectiles() const
+	{
+		return SwitchableProjectiles;
+	}
+
 private:
 	/** 数字键 1/2/3 切换方块 */
 	void SelectType1();
@@ -125,6 +136,15 @@ private:
 
 	/** 取得当前应使用的方块类 */
 	TSubclassOf<ACS_CubeProjectile> GetActiveProjectileClass() const;
+
+	/**
+	 * 调试：立即杀死玩家
+	 *
+	 * 开发期用来验证复活流程（读档点 -> 死亡 -> 黑屏 -> 复活）。
+	 * 绑定在 K 键上；正式发布时应移除或只在非 Shipping 下生效。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Debug")
+	void DebugKillPlayer();
 
 /** 方块生成点距相机的距离（cm），需让方块脱离玩家身体 */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Projectile", meta = (ClampMin = "50.0"))

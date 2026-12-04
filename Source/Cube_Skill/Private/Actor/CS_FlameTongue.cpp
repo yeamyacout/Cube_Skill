@@ -6,6 +6,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/CapsuleComponent.h"
+#include "DrawDebugHelpers.h"
 #include "Engine/CollisionProfile.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
@@ -18,9 +19,11 @@ DEFINE_LOG_CATEGORY_STATIC(LogCS_FlameTongue, Log, All);
 
 ACS_FlameTongue::ACS_FlameTongue()
 {
-	// 判定体不需要 Tick：伤害靠 timer 驱动，少一份每帧开销
-	PrimaryActorTick.bCanEverTick = false;
-	PrimaryActorTick.bStartWithTickEnabled = false;
+	// 需要 Tick：伤害靠 timer 驱动，但特效朝向要每帧跟随方块旋转。
+	// 方块在飞行/旋转时火舌挂在上面对向会变，若不持续同步，
+	// 喷射方向就会停留在生成瞬间的朝向（表现为"旋转后方块喷火方向不对"）。
+	PrimaryActorTick.bCanEverTick = true;
+	PrimaryActorTick.bStartWithTickEnabled = true;
 
 	Root = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
 	RootComponent = Root;
@@ -97,8 +100,94 @@ void ACS_FlameTongue::StartFlame()
 	World->GetTimerManager().SetTimer(
 		DamageTimerHandle, this, &ACS_FlameTongue::DamageTick, Interval, true);
 
+	// 配置 Niagara 参数，让特效范围与胶囊判定对齐。
+	// 新特效（NS_Sprayer_Flame）用 User.Distance 控制喷射长度，
+	// 胶囊判定是 半径120 + 半高130 → 前方约 260cm，
+	// 所以把喷射距离设成对应的值，避免"看着喷到但打不到"。
+	ConfigureFXParameters();
+
 	// 立即检测一次：贴脸生成时不用等第一个间隔
 	DamageTick();
+}
+
+
+void ACS_FlameTongue::ConfigureFXParameters()
+{
+	UNiagaraComponent* FXComp = nullptr;
+	TArray<UNiagaraComponent*> Comps;
+	GetComponents<UNiagaraComponent>(Comps);
+	if (Comps.Num() > 0)
+	{
+		FXComp = Comps[0];
+	}
+
+	if (!FXComp)
+	{
+		return;
+	}
+
+	// 关键：把 Niagara 组件校正到喷射方向。
+	// 火舌 Actor 的旋转是 MakeFromX(Direction)，即本地 +X = 喷射方向；
+	// 而 NS_Sprayer_Flame 原本给"角色手持喷火器"用，喷射锥轴并非 +X
+	// （角色蓝图里靠组件自身旋转对齐）。
+	// 这里给组件一个补偿旋转，把它掰回 +X。
+	FXComp->SetRelativeLocation(FVector::ZeroVector);
+	FXComp->SetRelativeRotation(FRotator(FXRelativePitch, FXRelativeYaw, FXRelativeRoll));
+	FXComp->SetRelativeScale3D(FVector(1.f));
+
+	// 用胶囊的实际尺寸换算喷射距离，保证视觉与判定一致
+	if (Capsule)
+	{
+		const float Radius = Capsule->GetScaledCapsuleRadius();
+		const float HalfHeight = Capsule->GetScaledCapsuleHalfHeight();
+		const float ReachDistance = HalfHeight + Radius;
+
+		// 喷射长度
+		FXComp->SetNiagaraVariableFloat(TEXT("User.Distance"), ReachDistance);
+
+		// 碰撞截断：喷到墙就停，长度用同一值
+		FXComp->SetNiagaraVariableFloat(TEXT("User.BlockDistance"), ReachDistance);
+		FXComp->SetNiagaraVariableBool(TEXT("User.isBlock"), false);
+
+		// 扩散角稍小一点，让火柱更集中、更贴近胶囊形状
+		FXComp->SetNiagaraVariableFloat(TEXT("User._SpreadAngleScale"), 0.8f);
+	}
+
+	// 关闭资源自带的喷射音效：两侧同时喷射会很吵，
+	// 需要声音时在蓝图里单独配置。
+	FXComp->SetNiagaraVariableBool(TEXT("User.AudioON"), false);
+
+	FXComp->ReinitializeSystem();
+	FXComp->Activate(true);
+}
+
+
+void ACS_FlameTongue::Tick(float DeltaSeconds)
+{
+	Super::Tick(DeltaSeconds);
+
+	// 参照自然方块两侧喷毒：每帧把特效对齐到当前朝向。
+	// 火舌挂在方块上，方块飞行/旋转时本 Actor 的世界朝向会变，
+	// 但 Niagara 组件是相对挂载的，若只在生成时设一次，
+	// 旋转后方块喷火方向就会与判定胶囊错开。
+	UNiagaraComponent* FXComp = nullptr;
+	TArray<UNiagaraComponent*> Comps;
+	GetComponents<UNiagaraComponent>(Comps);
+	if (Comps.Num() > 0)
+	{
+		FXComp = Comps[0];
+	}
+
+	if (!FXComp)
+	{
+		return;
+	}
+
+	// 每帧重置相对变换，让特效严格朝本 Actor 的 +X（即喷射方向）。
+	// 用 SetRelativeRotation 而不是 SetWorldRotation：
+	// 本 Actor 已由 AttachToActor 跟随方块，相对变换保持(0,0,0)即可自动跟随。
+	FXComp->SetRelativeLocation(FVector::ZeroVector);
+	FXComp->SetRelativeRotation(FRotator(FXRelativePitch, FXRelativeYaw, FXRelativeRoll));
 }
 
 
@@ -195,6 +284,43 @@ void ACS_FlameTongue::CollectTargets(TSet<AActor*>& OutTargets) const
 		FCollisionObjectQueryParams(ECC_Pawn),
 		Shape,
 		QueryParams);
+
+#if ENABLE_DRAW_DEBUG
+	// 在真实检测处画胶囊：与上面的 Overlap 用同一份中心、朝向、半径、半高，
+	// 所以看到的就是实际生效的伤害范围。
+	// 灰色 = 空跑，红色 = 扫到目标。
+	if (bShowDebugDraw)
+	{
+		const bool bHasTarget = bFound && Overlaps.Num() > 0;
+		const FColor DebugColor = bHasTarget ? FColor::Red : FColor(90, 90, 90);
+
+		DrawDebugCapsule(
+			World,
+			Capsule->GetComponentLocation(),
+			HalfHeight,
+			Radius,
+			Capsule->GetComponentQuat(),
+			DebugColor,
+			/*bPersistentLines=*/false,
+			/*LifeTime=*/Settings.DamageInterval * 2.f,
+			/*DepthPriority=*/0,
+			/*Thickness=*/1.5f);
+
+		// 连线到命中的目标，直观看出打到了谁
+		if (bHasTarget)
+		{
+			for (const FOverlapResult& Overlap : Overlaps)
+			{
+				if (const AActor* HitActor = Overlap.GetActor())
+				{
+					DrawDebugLine(World, Capsule->GetComponentLocation(),
+						HitActor->GetActorLocation(), FColor::Orange,
+						false, Settings.DamageInterval * 2.f, 0, 1.5f);
+				}
+			}
+		}
+	}
+#endif
 
 	if (!bFound)
 	{
