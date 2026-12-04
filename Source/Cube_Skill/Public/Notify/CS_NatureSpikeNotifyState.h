@@ -79,6 +79,16 @@ public:
 	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0"))
 	float CameraShakeOuterRadiusScale = 1.2f;
 
+	/**
+	 * 震动时长（秒）。
+	 *
+	 * 会覆盖 UCS_NatureSpikeCameraShake 里配的 0.45s，不用改 C++ 就能调。
+	 * 填 0 或负数 = 不覆盖，回到震动类自己配的时长。
+	 * 调短到比震动类的 BlendOutTime(0.25s) 还短时，引擎会把淡出压缩到时长以内。
+	 */
+	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0", Units = "s"))
+	float CameraShakeDuration = 0.45f;
+
 	/** 震动整体强度倍率。 */
 	UPROPERTY(EditAnywhere, Category = "CS|NatureSpike|Camera", meta = (ClampMin = "0.0"))
 	float CameraShakeScale = 1.f;
@@ -88,6 +98,9 @@ public:
 
 private:
 	void SpawnFXOnce(UWorld* World, const FCS_NatureSpikeRuntime& State) const;
+
+	/** 以地刺起点为震源放一次按距离衰减的震动，并把 CameraShakeDuration 作为时长覆盖传下去 */
+	void PlaySpikeCameraShake(UWorld* World, const FVector& Epicenter) const;
 	bool IsPlayerNearPath(const FCS_NatureSpikeRuntime& State, const AActor* Player) const;
 	bool IsPlayerNearTip(const FCS_NatureSpikeRuntime& State, const AActor* Player) const;
 	void ApplyDamageToPlayer(AActor* OwnerActor, AActor* Player, float Damage) const;

@@ -131,6 +131,51 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|TrailGroup")
 	virtual void ApplyTrailEffectToEnemies(FGameplayTag CubeTag);
 
+	// ---------- 轨迹视觉（整条样条） ----------
+
+	/**
+	 * 登记承载整条轨迹视觉的样条特效 Actor
+	 *
+	 * 依赖样条数据接口的特效（NS_Spline_* 系列）粒子位置来自样条采样，
+	 * 拿不到样条就全部堆在世界原点，所以视觉只能由这一个自带
+	 * SplineComponent 的 Actor 承载，不能逐点生成。
+	 */
+	void SetTrailSplineVFXActor(AActor* InActor);
+
+	/**
+	 * 设置"路径被触发后的表现"
+	 *
+	 * @param InFX        要换成的系统；为空或与当前相同 = 不换系统
+	 * @param InFXScale   换系统时的组件缩放
+	 * @param bInOverrideTint 是否覆盖颜色参数（首选，粒子完全不中断）
+	 * @param InTint      触发后的颜色（对应 User.Tint）
+	 * @param InTransitionDuration 交叉淡化的过渡时长（秒）
+	 */
+	void SetPathTriggeredVisual(
+		class UNiagaraSystem* InFX,
+		float InFXScale,
+		bool bInOverrideTint,
+		const FLinearColor& InTint,
+		float InTransitionDuration);
+
+	/**
+	 * 应用触发后的路径表现
+	 *
+	 * 由 TriggerWholeTrail 调用。优先级：
+	 *   1. 勾了颜色覆盖 → 只改 User.Tint，粒子不中断（无空缺）
+	 *   2. 否则配了不同系统 → 双组件交叉淡化（旧粒子自然排空，不会空一段）
+	 */
+	void SwapTrailSplineVisual();
+
+	/**
+	 * 双组件交叉淡化：新系统挂到同一个 Actor 上，旧组件只 Deactivate
+	 *
+	 * 不能直接 SetAsset：它会先 DestroyInstanceNotComponent()，
+	 * 已经在飞的粒子会被瞬间清空，新系统再靠发射率慢慢攒满整条路径，
+	 * 中间那段时间就是肉眼可见的"特效空缺"。
+	 */
+	void CrossFadeTrailVisual(AActor* SplineActor, class UNiagaraComponent* OldComp, class UNiagaraSystem* NewSystem);
+
 	/**
 	 * 轨迹被激活后，持续僵直经过路径的敌人
 	 *
@@ -152,6 +197,30 @@ public:
 
 	/** 已被本条轨迹僵直过的敌人，避免重复触发变成永久定身 */
 	TSet<TWeakObjectPtr<class ACS_EnemyCharacter>> StunnedEnemies;
+
+	// ---------- 轨迹视觉数据 ----------
+
+	/** 承载整条轨迹视觉的样条特效 Actor（弱引用，可能已被寿命定时器销毁） */
+	TWeakObjectPtr<AActor> TrailSplineVFXActor;
+
+	/** 轨迹被触发后要换成的特效；为空 = 不换系统 */
+	UPROPERTY()
+	TObjectPtr<class UNiagaraSystem> PathTriggeredFX;
+
+	/** 换用特效时的组件缩放 */
+	float PathTriggeredFXScale = 1.f;
+
+	/** 触发后是否只覆盖颜色参数（首选：粒子不中断，没有空缺） */
+	bool bPathOverrideTint = false;
+
+	/** 触发后覆盖的路径颜色（对应 Niagara 的 User.Tint） */
+	FLinearColor PathTriggeredTint = FLinearColor::White;
+
+	/** 交叉淡化的过渡时长（秒） */
+	float PathTransitionDuration = 1.5f;
+
+	/** 视觉是否已经切换过，避免重复换系统/重复建组件 */
+	bool bTrailVisualSwapped = false;
 
 	/** 僵直检测累计计时 */
 	float ElapsedSinceStunCheck = 0.f;

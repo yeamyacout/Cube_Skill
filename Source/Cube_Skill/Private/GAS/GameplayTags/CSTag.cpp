@@ -12,5 +12,9 @@ namespace CSTag
 	namespace CSStatus
 	{
 		UE_DEFINE_GAMEPLAY_TAG(Fire, "CSTags.CSStatus.Fire");
+
+		UE_DEFINE_GAMEPLAY_TAG(Lightning, "CSTags.CSStatus.Lightning");
+
+		UE_DEFINE_GAMEPLAY_TAG(Poison, "CSTags.CSStatus.Poison");
 	}
 }

@@ -2,7 +2,9 @@
 
 #include "Camera/CS_FireWallExplosionCameraShake.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/SphereComponent.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/ProjectileMovementComponent.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
@@ -145,6 +147,10 @@ void ACS_LightningArcProjectile::NotifyActorBeginOverlap(AActor* OtherActor)
 	{
 		UGameplayStatics::ApplyDamage(Player, Damage, GetInstigatorController(), this, nullptr);
 	}
+
+	// 被电弧打到：镜头前起电弧，命中一次刷新时长。
+	// 放在伤害判定之外：表现不该依赖伤害数值是否大于 0。
+	UCS_ScreenEffectComponent::AddExposureTo(Player, CSTag::CSStatus::Lightning);
 
 	const FVector HitScale(FMath::Max(HitFXScale, 0.01f));
 	const FVector HitLoc = GetActorLocation();

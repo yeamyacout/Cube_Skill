@@ -8,6 +8,7 @@ class UNiagaraComponent;
 class UNiagaraSystem;
 class USphereComponent;
 class ACS_PlayerCharacter;
+class UCameraShakeBase;
 
 /**
  * 自然敌人毒气残留区。
@@ -53,6 +54,9 @@ protected:
 	bool IsPlayerVictim(const AActor* OtherActor) const;
 	ACS_PlayerCharacter* ResolveOverlappingPlayer() const;
 
+	/** 中毒跳伤震屏：直接对本地玩家相机管理器播，不做距离衰减。 */
+	void PlayPoisonCameraShake(AActor* Victim) const;
+
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|NatureGas")
 	TObjectPtr<USphereComponent> DamageSphere;
 
@@ -82,6 +86,18 @@ protected:
 	/** 出区后渐恢到原速所需时间。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureGas|Slow", meta = (ClampMin = "0.0", Units = "s"))
 	float SlowRecoverySeconds = 1.5f;
+
+	/** 每次跳伤播的镜头晃动；清空则完全不晃。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureGas|Camera")
+	TSubclassOf<UCameraShakeBase> PoisonCameraShake;
+
+	/** 震动强度倍率，0 = 不晃。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureGas|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeScale = 1.f;
+
+	/** 覆盖震动时长；0 = 用震屏类里配的时长。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureGas|Camera", meta = (ClampMin = "0.0", Units = "s"))
+	float CameraShakeDuration = 0.f;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureGas|Debug")
 	bool bDrawDebug = true;

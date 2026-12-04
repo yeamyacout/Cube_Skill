@@ -3,8 +3,6 @@
 
 #include "Status/CS_StatusDataAsset.h"
 
-#include "NiagaraSystem.h"
-
 
 void UCS_StatusSetDataAsset::BuildDefaultContent(TArray<FCSStatusDef>& OutStatuses,
 	TArray<FCSReactionRule>& OutReactions)
@@ -108,28 +106,8 @@ void UCS_StatusSetDataAsset::BuildDefaultContent(TArray<FCSStatusDef>& OutStatus
 	BurnByNature.bInheritPoisonTime = true;
 	OutReactions.Add(BurnByNature);
 
-	// 默认标记特效：路径与旧自然方块保持一致，没配资产也能看到反馈
-	for (FCSStatusDef& Def : OutStatuses)
-	{
-		if (Def.MarkFX)
-		{
-			continue;
-		}
-
-		if (Def.StatusTag.MatchesTagExact(CSElementTags::Poison()))
-		{
-			Def.MarkFX = LoadObject<UNiagaraSystem>(nullptr,
-				TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Teal.NS_Absorption_Teal"));
-		}
-		else if (Def.StatusTag.MatchesTagExact(CSElementTags::Slow()))
-		{
-			Def.MarkFX = LoadObject<UNiagaraSystem>(nullptr,
-				TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Blue.NS_Absorption_Blue"));
-		}
-		else if (Def.StatusTag.MatchesTagExact(CSElementTags::Nature()))
-		{
-			Def.MarkFX = LoadObject<UNiagaraSystem>(nullptr,
-				TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Orange.NS_Absorption_Orange"));
-		}
-	}
+	// 注意：这里【不】给状态填任何默认 MarkFX。
+	// 以前这里写死了 Poison→Teal / Slow→Blue / Nature→Orange，
+	// 结果是"数据资产里没配也会突然冒出特效"，策划改了资产也以为没生效。
+	// 现在规则是唯一来源：资产里配了就播，没配就不播。
 }
