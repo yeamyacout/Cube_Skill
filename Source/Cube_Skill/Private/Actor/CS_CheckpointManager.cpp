@@ -632,23 +632,29 @@ void ACS_CheckpointManager::ResetEnemies()
 				continue;
 			}
 
-			// 存档点明确记录了该敌人已死 -> 跳过
-			bool bMarkedDeadInCheckpoint = false;
-			for (const FCSCheckpointEnemySnapshot& Snapshot : CheckpointData.EnemiesToReset)
+			// 存档点明确记录了"该 BOSS 已死" -> 跳过。
+			// 注意只对 BOSS（独一份的类）生效：
+			// 小怪是多个同类，只要其中一只死了就会让整个类被误判成"已死亡"，
+			// 结果是玩家复活后整片小怪都不见了。
+			if (IsBOSSClass(InitClass))
 			{
-				if (Snapshot.EnemyClass &&
-					Snapshot.EnemyClass.Get() == InitClass &&
-					!Snapshot.bWasAlive)
+				bool bBossDeadInCheckpoint = false;
+				for (const FCSCheckpointEnemySnapshot& Snapshot : CheckpointData.EnemiesToReset)
 				{
-					bMarkedDeadInCheckpoint = true;
-					break;
+					if (Snapshot.EnemyClass &&
+						Snapshot.EnemyClass.Get() == InitClass &&
+						!Snapshot.bWasAlive)
+					{
+						bBossDeadInCheckpoint = true;
+						break;
+					}
 				}
-			}
 
-			if (bMarkedDeadInCheckpoint)
-			{
-				UE_LOG(LogTemp, Log, TEXT("[复活管理] 存档时已死亡的敌人，不重建: %s"), *InitClass->GetName());
-				continue;
+				if (bBossDeadInCheckpoint)
+				{
+					UE_LOG(LogTemp, Log, TEXT("[复活管理] 存档时 BOSS 已死亡，不重建: %s"), *InitClass->GetName());
+					continue;
+				}
 			}
 
 			FSpawnPlan Plan;
