@@ -108,11 +108,17 @@ void ACS_LightningCubeProjectile::BeginPlay()
 			/*bAutoDestroy=*/false,
 			/*bAutoActivate=*/true);
 	}
+
+	// 方块进入回收时给光环续命，保证回收全程都有特效（见 HandleStateChanged）
+	OnStateChanged.AddDynamic(this, &ACS_LightningCubeProjectile::HandleStateChanged);
 }
 
 
 void ACS_LightningCubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// 销毁前解绑，避免委托里残留已失效的 this
+	OnStateChanged.RemoveDynamic(this, &ACS_LightningCubeProjectile::HandleStateChanged);
+
 	if (FlightAuraComponent)
 	{
 		FlightAuraComponent->Deactivate();
@@ -121,6 +127,32 @@ void ACS_LightningCubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReas
 	}
 
 	Super::EndPlay(EndPlayReason);
+}
+
+
+void ACS_LightningCubeProjectile::HandleStateChanged()
+{
+	// 只在实际进入回收时续命：
+	//   飞到最大距离 → Returning；撞墙/撞物 → Blocked → Returning。
+	// 不在 Blocked 里处理，避免撞墙时连续重置两次造成闪烁。
+	const ECSProjectileState CurrentState = GetProjectileState();
+	if (CurrentState != ECSProjectileState::Returning)
+	{
+		return;
+	}
+
+	if (!FlightAuraComponent)
+	{
+		return;
+	}
+
+	// 重新开始播放：回收要飞几秒，一次性/有限时长的系统只播一遍的话
+	// 半路就空了，这里从回收入口强制重播，覆盖到方块销毁。
+	FlightAuraComponent->Activate(/*bReset=*/true);
+
+	UE_LOG(LogCSLightningFX, Log,
+		TEXT("[雷电] %s 进入回收，飞行光环重新激活以覆盖回收全程"),
+		*GetNameSafe(this));
 }
 
 

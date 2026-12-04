@@ -44,6 +44,10 @@ void ACS_FlameTongue::InitFlameTongue(AActor* InSource, AController* InInstigato
 	SourceActor = InSource;
 	InstigatorController = InInstigator;
 
+	// 参数以生成方（火焰方块）的 FlameSettings 为准；
+	// BP_FireTougue 上的 Settings 会被这里覆盖，调参请去 BP_FireCube。
+	Settings = InSettings;
+
 	// 生成者就是伤害归属的「主人」；方块被销毁时火舌也能感知
 	SetOwner(InSource);
 
@@ -150,6 +154,9 @@ void ACS_FlameTongue::DamageTick()
 
 	TSet<AActor*> TargetsThisTick;
 	CollectTargets(TargetsThisTick);
+
+	// 和这次伤害判定同一时刻显示判定区；寿命跟随 DamageInterval，保持常亮
+	DrawDebugCapsuleIfNeeded();
 
 	for (AActor* Target : TargetsThisTick)
 	{
