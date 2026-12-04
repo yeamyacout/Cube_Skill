@@ -75,6 +75,16 @@ protected:
 	void SpawnSplinePathEffect(const FVector& FromLocation, const FVector& FinalLocation,
 		const FVector& DashDirection);
 
+	/**
+	 * 进入回收时给飞行光环续命
+	 *
+	 * 绑定在基类的 OnStateChanged 上：方块开始 Returning 时重播光环，
+	 * 避免一次性 / 有限时长的特效在回收途中就播完。
+	 * 必须标 UFUNCTION()：AddDynamic / RemoveDynamic 只认反射函数。
+	 */
+	UFUNCTION()
+	void HandleStateChanged();
+
 	// ---------- 伤害 ----------
 
 	/**
