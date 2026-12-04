@@ -4,8 +4,10 @@
 #include "Characters/CS_EnemyCharacter.h"
 
 #include "AIController.h"
+#include "Animation/AnimInstance.h"
 #include "BrainComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/CS_ElementComponent.h"
@@ -36,6 +38,35 @@ ACS_EnemyCharacter::ACS_EnemyCharacter()
 UAbilitySystemComponent* ACS_EnemyCharacter::GetAbilitySystemComponent() const
 {
 	return CS_AbilitySystemComponent;
+}
+
+void ACS_EnemyCharacter::SetCastingSkill(bool bCasting, UAnimMontage* InCastingMontage)
+{
+	bIsCastingSkill = bCasting;
+	// 只在开启时绑定蒙太奇；关闭时一并清空，避免留下过期引用。
+	CastingMontage = bCasting ? InCastingMontage : nullptr;
+}
+
+bool ACS_EnemyCharacter::IsCastingSkill() const
+{
+	if (!bIsCastingSkill)
+	{
+		return false;
+	}
+
+	// 没绑定蒙太奇（蓝图直接调 SetCastingSkill 的情况）就只看标记本身。
+	const UAnimMontage* Montage = CastingMontage.Get();
+	if (!Montage)
+	{
+		return true;
+	}
+
+	// 保险：标记还开着，但蒙太奇已经播完 / 被顶掉 / 动画实例换了，
+	// 说明这次霸体窗口已经结束，不能再挡受击。
+	// 注意别把局部变量命名成 Mesh —— 会和 ACharacter::Mesh 成员同名。
+	const USkeletalMeshComponent* SkeletalMesh = GetMesh();
+	const UAnimInstance* AnimInstance = SkeletalMesh ? SkeletalMesh->GetAnimInstance() : nullptr;
+	return AnimInstance && AnimInstance->Montage_IsPlaying(Montage);
 }
 
 void ACS_EnemyCharacter::BeginPlay()

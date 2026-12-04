@@ -9,11 +9,11 @@
 namespace
 {
 	/** 只有敌人身上才有霸体标记；空指针或别的角色直接忽略。 */
-	void SetCastingSkill(ACharacter* Character, bool bCasting)
+	void SetCastingSkill(ACharacter* Character, bool bCasting, UAnimMontage* CastingMontage = nullptr)
 	{
 		if (ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Character))
 		{
-			Enemy->SetCastingSkill(bCasting);
+			Enemy->SetCastingSkill(bCasting, CastingMontage);
 		}
 	}
 }
@@ -43,9 +43,10 @@ EBTNodeResult::Type UCS_BTTask_PlayMontage::ExecuteTask(UBehaviorTreeComponent& 
 	}
 
 	// 蒙太奇开播了才置霸体：失败路径不能留下一个永远清不掉的标记。
+	// 同时把蒙太奇绑上，播完/被顶掉时 IsCastingSkill 会自动失效。
 	if (bSuperArmor)
 	{
-		SetCastingSkill(Character, true);
+		SetCastingSkill(Character, true, Montage);
 	}
 
 	// 资产关掉自动混出时，蒙太奇会停在最后一帧，这个任务就永远等不到结束。

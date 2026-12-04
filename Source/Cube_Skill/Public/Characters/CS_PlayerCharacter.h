@@ -12,6 +12,7 @@ class USpringArmComponent;
 class USceneComponent;
 class UCS_HealthComponent;
 class UCS_CubeRotationComponent;
+class UCS_ScreenEffectComponent;
 
 UCLASS()
 class CUBE_SKILL_API ACS_PlayerCharacter : public ACS_BaseCharacter
@@ -67,6 +68,15 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Health")
 	TObjectPtr<UCS_HealthComponent> HealthComponent;
 
+	/**
+	 * 元素受击效果（被火烧时镜头前喷火）
+	 *
+	 * 只由火焰/元素源调用，不参与伤害结算。
+	 * 特效资产、时长、偏移都在蓝图里的 ScreenEffectComponent 上配。
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ScreenEffect")
+	TObjectPtr<UCS_ScreenEffectComponent> ScreenEffectComponent;
+
 	/** 方块翻转组件（BP 里 Add Component 添加，BeginPlay 自动按类型缓存） */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Cube")
 	TObjectPtr<UCS_CubeRotationComponent> CubeRotation;
@@ -83,8 +93,25 @@ public:
 	/** 显示刷新间隔（秒），默认 1/60 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube", meta = (ClampMin = "0.001"))
 	float DisplayUpdateInterval = 0.016f;
-	
+
+	/**
+	 * 临时诊断开关：把翻转显示链路的状态打到屏幕上
+	 *
+	 * 排查"按键有日志但方块不转"时打开，确认一下几件事：
+	 *   Mesh=<null>  → 显示部件没解析出来，问题在 ResolveDisplayTarget
+	 *   差=0°        → 部件已经写到位了，问题在别的东西覆盖了相对旋转
+	 *   目标一直在变但实际不变 → 定时器/组件 Tick 没在跑
+	 * 定位完就关掉。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube|Debug")
+	bool bDebugFlipDisplay = false;
+
 private:
+	/** 打印一次翻转显示链路状态（固定 key，屏幕上只留最新一条） */
+	void DebugPrintFlip(const TCHAR* Where);
+
+	int32 FlipDebugTickCount = 0;
+
 	UPROPERTY(VisibleAnywhere , Category = "Camera")
 	TObjectPtr<USpringArmComponent> CameraBoom;
 	

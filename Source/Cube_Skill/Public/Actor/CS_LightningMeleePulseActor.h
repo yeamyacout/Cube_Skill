@@ -4,6 +4,7 @@
 #include "GameFramework/Actor.h"
 #include "CS_LightningMeleePulseActor.generated.h"
 
+class UCameraShakeBase;
 class UNiagaraComponent;
 class UNiagaraSystem;
 class UParticleSystem;
@@ -49,10 +50,32 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Pulse|FX", meta = (ClampMin = "0.01"))
 	float PulseFXScale = 1.f;
 
+	/** 脉冲生成瞬间按距离衰减的镜头震动；默认用雷电专用的短促震动。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Pulse|Camera")
+	TSubclassOf<UCameraShakeBase> PulseCameraShake;
+
+	/**
+	 * 满强度半径 = PulseRadius * 本值。
+	 * 1.0 表示伤害圈边缘仍是满强度，圈外才开始衰减。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Pulse|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeInnerRadiusScale = 1.f;
+
+	/** 衰减到 0 的半径 = PulseRadius * 本值。必须 >= InnerRadiusScale。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Pulse|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeOuterRadiusScale = 2.5f;
+
+	/** 震动整体强度倍率。 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Pulse|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeScale = 1.f;
+
 protected:
 	void ApplyFXScale(float CurrentRadius);
 	void DamagePlayersInRadius(float CurrentRadius);
 	bool IsPlayerVictim(const AActor* OtherActor) const;
+
+	/** 生成瞬间放一次按距离衰减的震动；只在有本地玩家的机器上真正生效。 */
+	void PlayPulseCameraShake();
 
 	UPROPERTY(VisibleAnywhere, Category = "CS|Pulse")
 	TObjectPtr<USceneComponent> PulseRoot;
