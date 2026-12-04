@@ -133,6 +133,18 @@ private:
 	/** Boss 是否已被击败 */
 	bool bBossDefeated = false;
 
+	/**
+	 * BOSS 的类（运行时确定，用于查询击杀记录）
+	 *
+	 * 不直接用 BossActor 指针判断：敌人会在玩家死亡时被销毁重建，
+	 * 指针会失效。存类名后就能一直查"这个类被打死过没有"。
+	 */
+	UPROPERTY()
+	TSubclassOf<ACS_EnemyCharacter> BossClassCache;
+
+	/** 从场景推断本关的 BOSS 类（拖入的 BossActor > 独一份规则） */
+	void EnsureBossClassFromScene();
+
 	// ApplyToAllBarriers 需要直接读写同类的其他实例，
 	// 这里把两个状态与刷新函数对同类内部可见（C++ 的同类访问权限天然允许，
 	// 声明在此仅作说明，无需 friend）。

@@ -10,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
+#include "Player/CS_GameInstance.h"
 
 ACS_ArenaBarrier::ACS_ArenaBarrier()
 {
@@ -103,6 +104,24 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	// 每帧查一次"BOSS 是否已被击杀"，而不是依赖 OnDeath 事件绑定。
+	// 原因：敌人会在玩家死亡时被销毁重建，旧的事件绑定跟着对象一起没了，
+	// 重建后的新 BOSS 死亡时空气墙收不到通知，墙就一直不解除。
+	EnsureBossClassFromScene();
+
+	if (!bBossDefeated && BossClassCache)
+	{
+		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+		{
+			if (GI->IsEnemyKilled(BossClassCache))
+			{
+				bBossDefeated = true;
+				LowerBarrier();
+				UE_LOG(LogTemp, Log, TEXT("[空气墙] 查到 BOSS 已被击败，解除阻挡"));
+			}
+		}
+	}
+
 #if ENABLE_DRAW_DEBUG
 	if (bShowDebugShapes)
 	{
@@ -124,6 +143,50 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 		}
 	}
 #endif
+}
+
+
+void ACS_ArenaBarrier::EnsureBossClassFromScene()
+{
+	if (BossClassCache)
+	{
+		return;
+	}
+
+	// 优先用实例上拖入的 BossActor
+	if (IsValid(BossActor))
+	{
+		BossClassCache = BossActor->GetClass();
+		return;
+	}
+
+	// 没指定就按"独一份"规则认定 BOSS：初始快照里只出现一次的类
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->HasLevelEnemyInitStates())
+		{
+			TMap<UClass*, int32> ClassCounts;
+			for (const FCSLevelEnemyInitState& Init : GI->GetLevelEnemyInitStates())
+			{
+				UClass* InitClass = Init.EnemyClass ? Init.EnemyClass.Get() : nullptr;
+				if (InitClass)
+				{
+					ClassCounts.FindOrAdd(InitClass)++;
+				}
+			}
+
+			for (const TPair<UClass*, int32>& Pair : ClassCounts)
+			{
+				if (Pair.Value == 1)
+				{
+					BossClassCache = Pair.Key;
+					UE_LOG(LogTemp, Log, TEXT("[空气墙] %s 按独一份规则确定 BOSS 类: %s"),
+						*GetName(), *Pair.Key->GetName());
+					return;
+				}
+			}
+		}
+	}
 }
 
 
