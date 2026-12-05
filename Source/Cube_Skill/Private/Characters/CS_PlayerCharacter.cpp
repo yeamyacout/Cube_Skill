@@ -4,16 +4,133 @@
 #include "Characters/CS_PlayerCharacter.h"
 
 #include "Camera/CameraComponent.h"
+#include "Ability/CS_CubeAbilityDataAsset.h"
+#include "Components/CS_AbilityCollectionComponent.h"
 #include "Components/CS_CubeRotationComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/CS_ScreenEffectComponent.h"
 #include "Components/CapsuleComponent.h"
+#include "Components/MeshComponent.h"
 #include "Components/SceneComponent.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Materials/MaterialInterface.h"
 #include "TimerManager.h"
+
+namespace
+{
+	/** 这个名字看起来像"发光颜色"参数吗 */
+	bool LooksLikeGlowColor(const FName& ParamName)
+	{
+		const FString Lower = ParamName.ToString().ToLower();
+		return Lower.Contains(TEXT("glow"))
+			|| Lower.Contains(TEXT("color"))
+			|| Lower.Contains(TEXT("emis"))
+			|| Lower.Contains(TEXT("light"));
+	}
+
+	/** 这个名字看起来像"亮度"参数吗 */
+	bool LooksLikeBrightness(const FName& ParamName)
+	{
+		const FString Lower = ParamName.ToString().ToLower();
+		return Lower.Contains(TEXT("bright"))
+			|| Lower.Contains(TEXT("glow"))
+			|| Lower.Contains(TEXT("intens"))
+			|| Lower.Contains(TEXT("power"))
+			|| Lower.Contains(TEXT("light"));
+	}
+
+	/**
+	 * 收集一个网格体【所有材质槽】里暴露的参数名
+	 *
+	 * 这样就不需要知道发光材质在第几号槽：材料里有什么参数一目了然。
+	 */
+	void CollectMaterialParameterNames(UMeshComponent* MeshComp, bool bVector, TArray<FName>& OutNames)
+	{
+		if (!IsValid(MeshComp))
+		{
+			return;
+		}
+
+		const int32 NumMaterials = MeshComp->GetNumMaterials();
+		for (int32 Index = 0; Index < NumMaterials; ++Index)
+		{
+			UMaterialInterface* Material = MeshComp->GetMaterial(Index);
+			if (!IsValid(Material))
+			{
+				continue;
+			}
+
+			TArray<FMaterialParameterInfo> ParameterInfos;
+			TArray<FGuid> ParameterIds;
+			if (bVector)
+			{
+				Material->GetAllVectorParameterInfo(ParameterInfos, ParameterIds);
+			}
+			else
+			{
+				Material->GetAllScalarParameterInfo(ParameterInfos, ParameterIds);
+			}
+
+			for (const FMaterialParameterInfo& Info : ParameterInfos)
+			{
+				OutNames.AddUnique(Info.Name);
+			}
+		}
+	}
+
+	/**
+	 * 把配置的参数名解析成材质里真正存在的名字
+	 *
+	 * 顺序：精确匹配 → 关键词模糊匹配 → 只有一个参数时直接用它。
+	 * 都失败就原样返回（设置时会被静默忽略，调用方会打日志提醒）。
+	 */
+	FName ResolveParameterName(const TArray<FName>& Available, const FName& Preferred, bool bColorLike)
+	{
+		if (Available.Contains(Preferred))
+		{
+			return Preferred;
+		}
+
+		for (const FName& Name : Available)
+		{
+			if (bColorLike ? LooksLikeGlowColor(Name) : LooksLikeBrightness(Name))
+			{
+				return Name;
+			}
+		}
+
+		if (Available.Num() == 1)
+		{
+			return Available[0];
+		}
+
+		return Preferred;
+	}
+
+	/** 把一组参数名拼成一行，便于看日志 */
+	FString JoinParameterNames(const TArray<FName>& Names)
+	{
+		if (Names.Num() == 0)
+		{
+			return TEXT("<无>");
+		}
+
+		FString Out;
+		for (const FName& Name : Names)
+		{
+			if (!Out.IsEmpty())
+			{
+				Out += TEXT(", ");
+			}
+			Out += Name.ToString();
+		}
+		return Out;
+	}
+}
 
 
 ACS_PlayerCharacter::ACS_PlayerCharacter()
@@ -75,6 +192,43 @@ void ACS_PlayerCharacter::BeginPlay()
 	ApplyDisplayRotation();
 	DebugPrintFlip(TEXT("BeginPlay"));
 
+	// ---------- 属性 UI ----------
+	// 先把枢轴（蓝图里的 Pan）解析好，再订阅能力选中变化。
+	ResolveAbilityVisualPivot();
+
+	// 同一个组件既被翻转显示写、又被属性选择写，两者会互相覆盖：旋转表现会打架。
+	if (IsValid(AbilityVisualPivot) && CubeDisplayMesh.Get() == AbilityVisualPivot.Get())
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerCharacter] CubeDisplayMesh 与 AbilityVisualPivot 指向同一个组件："
+				 "E/Q 翻转会覆盖属性旋转。请把属性枢轴（Pan）放到翻转显示件之外。"));
+	}
+
+	if (UCS_AbilityCollectionComponent* Collection = FindComponentByClass<UCS_AbilityCollectionComponent>())
+	{
+		Collection->OnSelectionChanged.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilitySelectionChanged);
+		Collection->OnAbilityGranted.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilityGranted);
+
+		// 兜底：如果组件在 BeginPlay 之前就已经选中了某个能力，直接摆正。
+		ApplyAbilityVisualSlot(Collection->GetSelectedSlotIndex(), /*bInstant=*/true);
+	}
+	else
+	{
+		// 没有组件时 1/2/3 走控制器里的旧数组，不会广播选中事件，属性 UI 也就不会转。
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerCharacter] 角色上没有 UCS_AbilityCollectionComponent："
+				 "属性 UI 不会随 1/2/3 旋转。"));
+	}
+
+	// Gem：未解锁的先关掉，解锁的打开；发光部件也先解析好
+	ResolveAbilityGems();
+	ResolveAbilityGlowMesh();
+	DebugPrintMaterialComponents();
+	RefreshAbilityGems();
+
+	// RefreshAbilityGems 在"没有能力组件"时会提前返回，这里单独补一次发光颜色
+	RefreshAbilityVisualColors();
+
 	if (const UCharacterMovementComponent* MoveComp = GetCharacterMovement())
 	{
 		NatureGasBaseWalkSpeed = MoveComp->MaxWalkSpeed;
@@ -120,6 +274,7 @@ void ACS_PlayerCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		World->GetTimerManager().ClearTimer(DisplayTimerHandle);
 		World->GetTimerManager().ClearTimer(NatureRootTimerHandle);
+		World->GetTimerManager().ClearTimer(AbilityTurnTimerHandle);
 	}
 
 	if (bIsNatureRooted)
@@ -399,6 +554,488 @@ void ACS_PlayerCharacter::ResolveDisplayTarget()
 	UE_LOG(LogTemp, Warning,
 		TEXT("[CS_PlayerCharacter] 找不到显示朝向的部件：请在蓝图里指定 CubeDisplayMesh，"
 			 "或给目标组件加 Tag \"CubeDisplay\"。"));
+}
+
+
+// ==================== 属性 UI 旋转 ====================
+
+void ACS_PlayerCharacter::ResolveAbilityVisualPivot()
+{
+	if (IsValid(AbilityVisualPivot))
+	{
+		return;
+	}
+
+	TArray<USceneComponent*> SceneComponents;
+	GetComponents<USceneComponent>(SceneComponents);
+
+	// 退路 1：带 AbilityVisual 标签的场景组件
+	for (USceneComponent* Component : SceneComponents)
+	{
+		if (Component && Component->ComponentHasTag(TEXT("AbilityVisual")))
+		{
+			AbilityVisualPivot = Component;
+			break;
+		}
+	}
+
+	// 退路 2：蓝图里那个叫 Pan 的枢轴
+	if (!IsValid(AbilityVisualPivot))
+	{
+		for (USceneComponent* Component : SceneComponents)
+		{
+			if (Component && Component->GetName().Equals(TEXT("Pan"), ESearchCase::IgnoreCase))
+			{
+				AbilityVisualPivot = Component;
+				break;
+			}
+		}
+	}
+
+	if (!IsValid(AbilityVisualPivot))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerCharacter] 找不到属性 UI 枢轴：请在蓝图里指定 AbilityVisualPivot，"
+				 "或给目标组件加 Tag \"AbilityVisual\"。"));
+		return;
+	}
+
+	// 记住蓝图里摆好的姿态：之后只在这个基准的 Yaw 上叠加角度
+	AbilityVisualBaseRotation = AbilityVisualPivot->GetRelativeRotation();
+	AbilityVisualCurrentYaw = 0.f;
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 属性 UI 枢轴：%s"), *AbilityVisualPivot->GetName());
+}
+
+
+void ACS_PlayerCharacter::ApplyAbilityVisualSlot(int32 SlotIndex, bool bInstant)
+{
+	ResolveAbilityVisualPivot();
+	if (!IsValid(AbilityVisualPivot))
+	{
+		return;
+	}
+
+	// 基础白方块没有属性面：保持当前朝向不动，避免按 T 时方块乱转
+	if (SlotIndex < 0)
+	{
+		return;
+	}
+
+	if (!AbilitySlotYaws.IsValidIndex(SlotIndex))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerCharacter] AbilitySlotYaws 只有 %d 项，缺少槽位 %d 的角度。"),
+			AbilitySlotYaws.Num(), SlotIndex);
+		return;
+	}
+
+	StartAbilityTurn(AbilitySlotYaws[SlotIndex], bInstant);
+}
+
+
+void ACS_PlayerCharacter::HandleAbilitySelectionChanged(int32 SlotIndex, UCS_CubeAbilityDataAsset* /*Ability*/)
+{
+	// 解锁状态也可能在这一刻变化（例如按 L 重置后广播 -1），顺手把 Gem 刷一遍
+	RefreshAbilityGems();
+
+	// 不走 bInstant：切换能力要转过去，观感上才知道"换了"
+	ApplyAbilityVisualSlot(SlotIndex, /*bInstant=*/false);
+}
+
+
+void ACS_PlayerCharacter::StartAbilityTurn(float TargetYaw, bool bInstant)
+{
+	// 从"当前实际角度"起步，所以转向途中再切能力也不会跳一下
+	AbilityTurnStartYaw = AbilityVisualCurrentYaw;
+
+	// 走最短路径：把差值折算到 [-180, 180]。
+	// 直接拿 -240° 当目标的话，从 0° 过去会反向绕大半圈，观感就是"绕远路"。
+	AbilityTurnTargetYaw = AbilityTurnStartYaw + FRotator::NormalizeAxis(TargetYaw - AbilityTurnStartYaw);
+	AbilityTurnElapsed = 0.f;
+
+	UWorld* World = GetWorld();
+
+	// 瞬间到位的情况：bInstant、时长为 0、或本来就在目标角度
+	if (bInstant || AbilityTurnDuration <= KINDA_SMALL_NUMBER
+		|| FMath::IsNearlyEqual(AbilityTurnStartYaw, AbilityTurnTargetYaw))
+	{
+		if (World)
+		{
+			World->GetTimerManager().ClearTimer(AbilityTurnTimerHandle);
+		}
+
+		AbilityVisualCurrentYaw = AbilityTurnTargetYaw;
+		CommitAbilityVisualYaw(AbilityVisualCurrentYaw);
+		return;
+	}
+
+	if (World)
+	{
+		// 与翻转显示同一套做法：固定间隔推进、到位即停表。
+		// 重复调用会重置计时，正好实现"连按切换"的连续转向。
+		World->GetTimerManager().SetTimer(
+			AbilityTurnTimerHandle,
+			this,
+			&ACS_PlayerCharacter::StepAbilityTurn,
+			DisplayUpdateInterval,
+			true);
+	}
+}
+
+
+void ACS_PlayerCharacter::StepAbilityTurn()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	AbilityTurnElapsed += DisplayUpdateInterval;
+
+	const float Alpha = (AbilityTurnDuration > KINDA_SMALL_NUMBER)
+		? FMath::Clamp(AbilityTurnElapsed / AbilityTurnDuration, 0.f, 1.f)
+		: 1.f;
+
+	AbilityVisualCurrentYaw = FMath::Lerp(AbilityTurnStartYaw, AbilityTurnTargetYaw, QuinticCurve(Alpha));
+	CommitAbilityVisualYaw(AbilityVisualCurrentYaw);
+
+	if (Alpha >= 1.f)
+	{
+		World->GetTimerManager().ClearTimer(AbilityTurnTimerHandle);
+	}
+}
+
+
+void ACS_PlayerCharacter::CommitAbilityVisualYaw(float YawOffset)
+{
+	if (!IsValid(AbilityVisualPivot))
+	{
+		return;
+	}
+
+	// 绕 Pan【自己的本地 Z 轴】转：本地空间旋转要右乘在基准姿态上。
+	// 用 FRotator 加 Yaw 是绕父级 Z 轴，Pan 一旦有俯仰/横滚就会转歪。
+	const FQuat LocalSpin(FVector::UpVector, FMath::DegreesToRadians(YawOffset));
+	const FQuat NewQuat = AbilityVisualBaseRotation.Quaternion() * LocalSpin;
+
+	// 只写旋转，位置保持蓝图里摆好的值
+	AbilityVisualPivot->SetRelativeRotation(NewQuat);
+}
+
+
+float ACS_PlayerCharacter::QuinticCurve(float U)
+{
+	// 与 CS_CubeRotationComponent 的同名曲线逐字一致，两处动画观感统一
+	const float Clamped = FMath::Clamp(U, 0.f, 1.f);
+	const float U2 = Clamped * Clamped;
+	return U2 * Clamped * (Clamped * (6.f * Clamped - 15.f) + 10.f);
+}
+
+
+// ==================== Gem 显隐（未解锁隐藏） ====================
+
+void ACS_PlayerCharacter::ResolveAbilityGems()
+{
+	// 数组固定三格，索引即槽位；蓝图里手动拖过的不再覆盖
+	if (AbilitySlotGems.Num() != 3)
+	{
+		AbilitySlotGems.SetNum(3);
+	}
+
+	// 与 BP_PlayerCharacter 里的组件命名对应：火 / 雷 / 自然
+	static const TCHAR* const DefaultGemNames[3] =
+	{
+		TEXT("FireGem"),
+		TEXT("ThunderGem"),
+		TEXT("NatureGem")
+	};
+
+	TArray<USceneComponent*> SceneComponents;
+	GetComponents<USceneComponent>(SceneComponents);
+
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		if (IsValid(AbilitySlotGems[Index].Get()))
+		{
+			continue;
+		}
+
+		for (USceneComponent* Component : SceneComponents)
+		{
+			// 局部变量不能叫 Mesh：ACharacter 有同名成员，会触发 C4458（当错误处理）
+			UMeshComponent* MeshComp = Cast<UMeshComponent>(Component);
+			if (MeshComp && MeshComp->GetName().Equals(DefaultGemNames[Index], ESearchCase::IgnoreCase))
+			{
+				AbilitySlotGems[Index] = MeshComp;
+				break;
+			}
+		}
+
+		if (!IsValid(AbilitySlotGems[Index].Get()))
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[CS_PlayerCharacter] 槽位 %d 没有 Gem 组件：请在 AbilitySlotGems 里指定，"
+					 "或把组件命名为 %s。"),
+				Index, DefaultGemNames[Index]);
+		}
+	}
+}
+
+
+void ACS_PlayerCharacter::RefreshAbilityGems()
+{
+	const UCS_AbilityCollectionComponent* Collection = FindComponentByClass<UCS_AbilityCollectionComponent>();
+
+	// 没有能力组件就不知道解锁状态：保持蓝图里摆的原样，不擅自全关
+	if (!Collection)
+	{
+		return;
+	}
+
+	for (int32 Index = 0; Index < AbilitySlotGems.Num(); ++Index)
+	{
+		UMeshComponent* Gem = AbilitySlotGems[Index].Get();
+		if (!IsValid(Gem))
+		{
+			continue;
+		}
+
+		// 只改可见性，不碰碰撞和 Tick：Gem 是纯展示件。
+		// 同时改 SetHiddenInGame：如果蓝图里把 Gem 勾过 "Hidden in Game"，
+		// 单靠 SetVisibility 是显示不出来的。
+		Gem->SetVisibility(Collection->IsSlotUnlocked(Index), /*bPropagateToChildren=*/true);
+		Gem->SetHiddenInGame(!Collection->IsSlotUnlocked(Index), /*bPropagateToChildren=*/true);
+	}
+
+	// 可见性定了，再把亮度按"选中 / 已解锁 / 未解锁"刷一遍
+	RefreshAbilityVisualColors();
+}
+
+
+void ACS_PlayerCharacter::ResolveAbilityGlowMesh()
+{
+	if (IsValid(AbilityGlowMesh))
+	{
+		return;
+	}
+
+	TArray<UMeshComponent*> Meshes;
+	GetComponents<UMeshComponent>(Meshes);
+
+	// 退路 1：带 AbilityGlow 标签的网格体
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (MeshComp && MeshComp->ComponentHasTag(TEXT("AbilityGlow")))
+		{
+			AbilityGlowMesh = MeshComp;
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 发光网格体（按 Tag）：%s"), *MeshComp->GetName());
+			return;
+		}
+	}
+
+	// 退路 2：材质里真的暴露了 GlowColor 的网格体
+	// 这是最可靠的判据——本项目的发光件是"立方体_002"，名字毫无规律，
+	// 但它是唯一带 M_CubeLight / GlowColor 的组件。
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (!MeshComp)
+		{
+			continue;
+		}
+
+		TArray<FName> VectorParams;
+		CollectMaterialParameterNames(MeshComp, /*bVector=*/true, VectorParams);
+		if (VectorParams.Contains(GlowColorParam))
+		{
+			AbilityGlowMesh = MeshComp;
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 发光网格体（按参数 %s）：%s"),
+				*GlowColorParam.ToString(), *MeshComp->GetName());
+			return;
+		}
+	}
+
+	// 退路 3：名字叫 Cube 的方块本体
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (MeshComp && MeshComp->GetName().Equals(TEXT("Cube"), ESearchCase::IgnoreCase))
+		{
+			AbilityGlowMesh = MeshComp;
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 发光网格体（名字 Cube）：%s"), *MeshComp->GetName());
+			return;
+		}
+	}
+
+	// 退路 4：名字里带 LightCube / Light / Glow
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (!MeshComp)
+		{
+			continue;
+		}
+
+		const FString Name = MeshComp->GetName().ToLower();
+		if (Name.Contains(TEXT("lightcube")) || Name.Contains(TEXT("light")) || Name.Contains(TEXT("glow")))
+		{
+			AbilityGlowMesh = MeshComp;
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 发光网格体（按名字关键字）：%s"), *MeshComp->GetName());
+			return;
+		}
+	}
+
+	// 退路 5：材质里有一个"像发光颜色"的向量参数
+	// 排除骨骼网格，否则角色身体材质的 DiffuseColor / EmissiveColor 会被误选中
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (!MeshComp || MeshComp->IsA<USkeletalMeshComponent>())
+		{
+			continue;
+		}
+
+		TArray<FName> VectorParams;
+		CollectMaterialParameterNames(MeshComp, /*bVector=*/true, VectorParams);
+		for (const FName& ParamName : VectorParams)
+		{
+			if (LooksLikeGlowColor(ParamName))
+			{
+				AbilityGlowMesh = MeshComp;
+				UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 发光网格体（按参数关键字 %s）：%s"),
+					*ParamName.ToString(), *MeshComp->GetName());
+				return;
+			}
+		}
+	}
+
+	// 到这里说明没找到：把候选名字打出来，省得再去猜
+	FString CandidateNames;
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (IsValid(MeshComp))
+		{
+			CandidateNames += MeshComp->GetName() + TEXT(" ");
+		}
+	}
+
+	UE_LOG(LogTemp, Warning,
+		TEXT("[CS_PlayerCharacter] 找不到发光网格体（可在蓝图里指定 AbilityGlowMesh）。候选网格体：%s"),
+		*CandidateNames);
+}
+
+
+void ACS_PlayerCharacter::RefreshAbilityVisualColors()
+{
+	const UCS_AbilityCollectionComponent* Collection = FindComponentByClass<UCS_AbilityCollectionComponent>();
+	const int32 SelectedIndex = Collection ? Collection->GetSelectedSlotIndex() : -1;
+	const UCS_CubeAbilityDataAsset* SelectedAbility = Collection ? Collection->GetSelectedAbility() : nullptr;
+
+	// ---------- 1. 方块发光颜色：跟随当前选中的能力 ----------
+	// 对网格体的所有材质槽写参数，材质里没有这个参数的槽会被自动忽略，
+	// 所以不需要知道发光材质挂在第几号槽。
+	if (IsValid(AbilityGlowMesh))
+	{
+		TArray<FName> VectorParams;
+		CollectMaterialParameterNames(AbilityGlowMesh, /*bVector=*/true, VectorParams);
+
+		// 配置的名字对不上时，自动挑一个像"颜色"的参数，避免零反馈
+		const FName ResolvedParam = ResolveParameterName(VectorParams, GlowColorParam, /*bColorLike=*/true);
+		const FLinearColor GlowColor = IsValid(SelectedAbility) ? SelectedAbility->Color : DefaultGlowColor;
+
+		AbilityGlowMesh->SetColorParameterValueOnMaterials(ResolvedParam, GlowColor);
+
+		UE_LOG(LogTemp, Log,
+			TEXT("[CS_PlayerCharacter] 发光 Mesh=%s 实际参数=%s 配置=%s 候选=%d 颜色=(%.2f, %.2f, %.2f) 能力=%s"),
+			*AbilityGlowMesh->GetName(), *ResolvedParam.ToString(), *GlowColorParam.ToString(),
+			VectorParams.Num(), GlowColor.R, GlowColor.G, GlowColor.B, *GetNameSafe(SelectedAbility));
+
+		if (VectorParams.Num() == 0)
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[CS_PlayerCharacter] %s 的材质里没有任何向量参数：发光部件指错了，"
+					 "或者材质参数没有暴露（Expose）。"),
+				*AbilityGlowMesh->GetName());
+		}
+	}
+
+	// ---------- 2. Gem 亮度：选中最亮、已解锁次之、未解锁给 0 ----------
+	if (!Collection)
+	{
+		return;
+	}
+
+	for (int32 Index = 0; Index < AbilitySlotGems.Num(); ++Index)
+	{
+		UMeshComponent* Gem = AbilitySlotGems[Index].Get();
+		if (!IsValid(Gem))
+		{
+			continue;
+		}
+
+		float Brightness = GemLockedBrightness;
+		if (Collection->IsSlotUnlocked(Index))
+		{
+			Brightness = (SelectedIndex == Index) ? GemSelectedBrightness : GemUnlockedBrightness;
+		}
+
+		TArray<FName> ScalarParams;
+		CollectMaterialParameterNames(Gem, /*bVector=*/false, ScalarParams);
+		const FName ResolvedParam = ResolveParameterName(ScalarParams, GemBrightnessParam, /*bColorLike=*/false);
+
+		Gem->SetScalarParameterValueOnMaterials(ResolvedParam, Brightness);
+
+		// 只有在走了模糊匹配时才说一声，避免每次切换刷一屏
+		if (ResolvedParam != GemBrightnessParam)
+		{
+			UE_LOG(LogTemp, Log,
+				TEXT("[CS_PlayerCharacter] %s 亮度参数=%s（配置=%s 没找到，已自动匹配）"),
+				*Gem->GetName(), *ResolvedParam.ToString(), *GemBrightnessParam.ToString());
+		}
+	}
+}
+
+
+void ACS_PlayerCharacter::HandleAbilityGranted(UCS_CubeAbilityDataAsset* /*Ability*/)
+{
+	// 只有 3 颗 Gem，全量刷一遍比按槽位算更省事，也不会有遗漏
+	RefreshAbilityGems();
+}
+
+
+void ACS_PlayerCharacter::DebugPrintMaterialComponents()
+{
+	TArray<UMeshComponent*> Meshes;
+	GetComponents<UMeshComponent>(Meshes);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] ===== 网格体材质清单（%d 个） ====="), Meshes.Num());
+
+	for (UMeshComponent* MeshComp : Meshes)
+	{
+		if (!IsValid(MeshComp))
+		{
+			continue;
+		}
+
+		// 材质槽：下标 + 材质资产名，方便看出发光材质是哪一个
+		FString SlotList;
+		const int32 NumMaterials = MeshComp->GetNumMaterials();
+		for (int32 Index = 0; Index < NumMaterials; ++Index)
+		{
+			if (!SlotList.IsEmpty())
+			{
+				SlotList += TEXT(" ");
+			}
+			SlotList += FString::Printf(TEXT("[%d]%s"), Index, *GetNameSafe(MeshComp->GetMaterial(Index)));
+		}
+
+		TArray<FName> VectorNames;
+		TArray<FName> ScalarNames;
+		CollectMaterialParameterNames(MeshComp, /*bVector=*/true, VectorNames);
+		CollectMaterialParameterNames(MeshComp, /*bVector=*/false, ScalarNames);
+
+		UE_LOG(LogTemp, Log, TEXT("  组件 %s | 材质 %s | 向量参数: %s | 标量参数: %s"),
+			*MeshComp->GetName(), *SlotList,
+			*JoinParameterNames(VectorNames), *JoinParameterNames(ScalarNames));
+	}
 }
 
 
