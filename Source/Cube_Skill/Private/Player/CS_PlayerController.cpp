@@ -19,7 +19,12 @@
 #include "Engine/World.h"
 #include "Components/CS_CubeRotationComponent.h"
 #include "Components/CS_HealthComponent.h"
+#include "Components/CS_AbilityCollectionComponent.h"
+#include "Ability/CS_CubeAbilityDataAsset.h"
+#include "Components/InputComponent.h"
 #include "Engine/DamageEvents.h"
+#include "Engine/Engine.h"
+#include "UObject/UObjectIterator.h"
 
 namespace
 {
@@ -29,6 +34,30 @@ namespace
 			? Cast<ACS_PlayerCharacter>(Controller->GetPawn())
 			: nullptr;
 		return Player && Player->IsNatureRooted();
+	}
+
+	/**
+	 * 调试用：在已加载的能力资产里按槽位找一个
+	 *
+	 * 跳过 CDO / 原型对象：它们是类默认值，没有真实配置。
+	 * 只找到"已加载"的资产——DA 一般被玩家组件或敌人引用，进 PIE 时就已加载。
+	 */
+	UCS_CubeAbilityDataAsset* FindLoadedAbilityBySlot(int32 SlotIndex)
+	{
+		for (TObjectIterator<UCS_CubeAbilityDataAsset> It; It; ++It)
+		{
+			if (It->HasAnyFlags(RF_ClassDefaultObject | RF_ArchetypeObject))
+			{
+				continue;
+			}
+
+			if (It->GetSlotIndex() == SlotIndex)
+			{
+				return *It;
+			}
+		}
+
+		return nullptr;
 	}
 }
 
@@ -95,12 +124,23 @@ void ACS_PlayerController::SetupInputComponent()
 		EnhancedInputComponent->BindAction(FlipForwardAction, ETriggerEvent::Started, this, &ACS_PlayerController::FlipForward);
 	}
 
+	// 调试键：G/H/J/K/L/U/I/O/P，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
+	BindAbilityDebugKeys(InputComponent);
+
 
 }
 
 
 void ACS_PlayerController::SelectProjectileType(int32 Index)
 {
+	// 优先交给能力组件：解锁与否由它判定，未解锁的槽直接忽略。
+	if (UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		Collection->SelectSlot(Index);
+		return;
+	}
+
+	// 角色没挂组件：退回旧的固定数组行为，保证已有蓝图和测试场景不受影响。
 	if (SwitchableProjectiles.IsValidIndex(Index))
 	{
 		CurrentProjectileIndex = Index;
@@ -112,7 +152,14 @@ void ACS_PlayerController::SelectProjectileType(int32 Index)
 
 void ACS_PlayerController::ToggleDefaultProjectile()
 {
-	// 在「初始方块」与「上次特殊方块」之间来回切换
+	// 有组件时，"基础方块 ↔ 上次选中的属性槽"由组件维护，控制器只转发。
+	if (UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		Collection->ToggleDefault();
+		return;
+	}
+
+	// 旧路径：在「初始方块」与「上次特殊方块」之间来回切换
 	if (bUsingDefaultProjectile)
 	{
 		// 当前是初始方块 -> 切回上次的特殊方块
@@ -208,6 +255,24 @@ void ACS_PlayerController::SelectType3()
 
 TSubclassOf<ACS_CubeProjectile> ACS_PlayerController::GetActiveProjectileClass() const
 {
+	// 有组件时：选中了属性能力就用它配的类；没选中说明是基础白方块。
+	if (const UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		const TSubclassOf<ACS_CubeProjectile> SelectedClass = Collection->GetSelectedProjectileClass();
+		if (SelectedClass)
+		{
+			return SelectedClass;
+		}
+
+		if (DefaultProjectileClass)
+		{
+			return DefaultProjectileClass;
+		}
+		return ProjectileClass;
+	}
+
+	// ---------- 没挂组件：旧逻辑原样保留 ----------
+
 	// 初始方块状态：用 DefaultProjectileClass（白色）
 	if (bUsingDefaultProjectile)
 	{
@@ -227,6 +292,221 @@ TSubclassOf<ACS_CubeProjectile> ACS_PlayerController::GetActiveProjectileClass()
 		}
 	}
 	return ProjectileClass;
+}
+
+
+int32 ACS_PlayerController::GetCurrentProjectileIndex() const
+{
+	if (const UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		return Collection->GetSelectedSlotIndex();
+	}
+	return CurrentProjectileIndex;
+}
+
+
+bool ACS_PlayerController::IsUsingDefaultProjectile() const
+{
+	if (const UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		return Collection->GetSelectedSlotIndex() < 0;
+	}
+	return bUsingDefaultProjectile;
+}
+
+
+UCS_AbilityCollectionComponent* ACS_PlayerController::GetAbilityCollection() const
+{
+	// 组件挂在角色身上（蓝图里 Add Component），控制器只按类型取用。
+	// 没挂时返回空：按键会退回旧数组逻辑，这是预期行为，不是错误。
+	const APawn* ControlledPawn = GetPawn();
+	return ControlledPawn ? ControlledPawn->FindComponentByClass<UCS_AbilityCollectionComponent>() : nullptr;
+}
+
+
+// ==================== 调试键（G/H/J/K/L/U/I/O/P） ====================
+
+void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponent)
+{
+	if (!InInputComponent)
+	{
+		return;
+	}
+
+	// 调试键不走 IA 资产，直接用原生键绑定；这些字母在 IMC_Move 里都没有占用。
+	// 只绑"按下"，按住不会连发。
+	InInputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::J, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::K, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::L, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::U, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::I, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::P, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+}
+
+
+void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
+{
+	// 右手区块：G/H/J 解锁单个槽，K 全解锁，L 重置；U/I/O 只转 UI，P 打印状态
+	if (Key == EKeys::G)
+	{
+		DebugUnlockAbilitySlot(0);
+	}
+	else if (Key == EKeys::H)
+	{
+		DebugUnlockAbilitySlot(1);
+	}
+	else if (Key == EKeys::J)
+	{
+		DebugUnlockAbilitySlot(2);
+	}
+	else if (Key == EKeys::K)
+	{
+		DebugUnlockAllAbilities();
+	}
+	else if (Key == EKeys::L)
+	{
+		DebugResetAbilities();
+	}
+	else if (Key == EKeys::U)
+	{
+		DebugPreviewAbilitySlot(0);
+	}
+	else if (Key == EKeys::I)
+	{
+		DebugPreviewAbilitySlot(1);
+	}
+	else if (Key == EKeys::O)
+	{
+		DebugPreviewAbilitySlot(2);
+	}
+	else if (Key == EKeys::P)
+	{
+		DebugPrintAbilityState();
+	}
+}
+
+
+void ACS_PlayerController::DebugUnlockAbilitySlot(int32 SlotIndex)
+{
+	UCS_AbilityCollectionComponent* Collection = GetAbilityCollection();
+	if (!Collection)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[CS|Debug] 角色上没有能力集合组件，G/H/J/K 无效。"));
+		return;
+	}
+
+	// 编号 1/2/3：数组下标 = 编号 - 1，和数字键完全对齐
+	const int32 AbilityNumber = SlotIndex + 1;
+
+	// 1) 优先用组件上配的 StartingAbilities：第 N 项就是 N 号能力
+	UCS_CubeAbilityDataAsset* Ability = nullptr;
+	if (Collection->StartingAbilities.IsValidIndex(SlotIndex))
+	{
+		Ability = Collection->StartingAbilities[SlotIndex].Get();
+	}
+
+	// 2) 没配就扫描已加载的同号资产
+	if (!IsValid(Ability))
+	{
+		Ability = FindLoadedAbilityBySlot(SlotIndex);
+	}
+
+	// 3) 还是没有：用代码内置的默认能力兜底，保证零配置下调试键也能用
+	const bool bUsedDebugAsset = !IsValid(Ability);
+	if (bUsedDebugAsset)
+	{
+		Ability = UCS_CubeAbilityDataAsset::CreateDefaultAbility(this, AbilityNumber);
+	}
+
+	if (!IsValid(Ability))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS|Debug] %d 号能力既没有配 DA，也造不出默认资产，解锁失败。"), AbilityNumber);
+		return;
+	}
+
+	// 解锁会自动选中该能力（组件里的规则），这里不用再手动选
+	Collection->GrantAbilityByNumber(AbilityNumber, Ability);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS|Debug] 解锁 %d 号：%s（%s，已自动选中）"),
+		AbilityNumber, *GetNameSafe(Ability), bUsedDebugAsset ? TEXT("内置默认能力") : TEXT("项目资产"));
+}
+
+
+void ACS_PlayerController::DebugUnlockAllAbilities()
+{
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		DebugUnlockAbilitySlot(Index);
+	}
+}
+
+
+void ACS_PlayerController::DebugResetAbilities()
+{
+	if (UCS_AbilityCollectionComponent* Collection = GetAbilityCollection())
+	{
+		Collection->ResetAbilities();
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[CS|Debug] 角色上没有能力集合组件，L 无效。"));
+	}
+}
+
+
+void ACS_PlayerController::DebugPreviewAbilitySlot(int32 SlotIndex)
+{
+	// 注意：局部变量不能叫 Player —— APlayerController 有个同名成员（UPlayer），
+	// UE 把 C4458（局部变量遮蔽成员）当错误处理。
+	if (ACS_PlayerCharacter* PlayerCharacter = Cast<ACS_PlayerCharacter>(GetPawn()))
+	{
+		// 不看解锁状态，单纯验证旋转动画与角度对不对
+		PlayerCharacter->ApplyAbilityVisualSlot(SlotIndex, /*bInstant=*/false);
+	}
+}
+
+
+void ACS_PlayerController::DebugPrintAbilityState()
+{
+	const UCS_AbilityCollectionComponent* Collection = GetAbilityCollection();
+
+	FString Msg;
+	if (!Collection)
+	{
+		Msg = TEXT("没有能力集合组件");
+	}
+	else
+	{
+		for (int32 Index = 0; Index < Collection->GetSlotCount(); ++Index)
+		{
+			const UCS_CubeAbilityDataAsset* Ability = Collection->GetAbilityInSlot(Index);
+			if (IsValid(Ability))
+			{
+				const FString TagText = Ability->AbilityTag.IsValid()
+					? Ability->AbilityTag.ToString()
+					: GetNameSafe(Ability);
+				Msg += FString::Printf(TEXT("[%d]%s "), Index + 1, *TagText);
+			}
+			else
+			{
+				Msg += FString::Printf(TEXT("[%d]锁 "), Index + 1);
+			}
+		}
+
+		Msg += FString::Printf(TEXT("选中=%d"), Collection->GetSelectedSlotIndex());
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS|Debug] 能力状态：%s"), *Msg);
+
+	if (GEngine)
+	{
+		// 固定 key + 覆盖刷新：连按不会在屏幕上堆一串
+		GEngine->AddOnScreenDebugMessage(0x5158, 5.f, FColor::Cyan, FString::Printf(TEXT("能力：%s"), *Msg));
+	}
 }
 
 void ACS_PlayerController::Jump()

@@ -10,8 +10,11 @@
 class UCameraComponent;
 class USpringArmComponent;
 class USceneComponent;
+class UMeshComponent;
 class UCS_HealthComponent;
 class UCS_CubeRotationComponent;
+class UCS_AbilityCollectionComponent;
+class UCS_CubeAbilityDataAsset;
 class UCS_ScreenEffectComponent;
 
 UCLASS()
@@ -39,6 +42,10 @@ protected:
 
 	/** 没手动指定显示部件时，按 Tag / 唯一网格自动找 */
 	void ResolveDisplayTarget();
+
+	/** 能力选中变化：把属性 UI 转到对应面 */
+	UFUNCTION()
+	void HandleAbilitySelectionChanged(int32 SlotIndex, UCS_CubeAbilityDataAsset* Ability);
 
 public:
 	/** 自然扎根：禁移动/输入侧在控制器检查；返回 false 表示已在定身中。 */
@@ -106,6 +113,111 @@ public:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube|Debug")
 	bool bDebugFlipDisplay = false;
 
+	// ============================================================
+	//  属性 UI 旋转（方块绕自身 Z 轴转到当前能力的面）
+	// ============================================================
+
+	/**
+	 * 属性 UI 的旋转枢轴（蓝图里的 Pan）
+	 *
+	 * 留空时自动找：先找 Tag "AbilityVisual" 的场景组件，再找名字为 Pan 的。
+	 * 旋转绕的是它【自己的本地 Z 轴】，蓝图里摆好的 Pitch / Roll 与位置都会保留。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|UI")
+	TObjectPtr<USceneComponent> AbilityVisualPivot;
+
+	/**
+	 * 每个能力槽对应的目标偏航角（度）
+	 *
+	 * 索引 0/1/2 = 火 / 雷 / 自然，默认 {0, -120, -240}：
+	 *   朝 +X 是火，往左转 120° 是雷，再往左 120°（等价 +120°）是自然。
+	 * 角度以蓝图里枢轴的初始姿态为 0 度。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|UI")
+	TArray<float> AbilitySlotYaws{ 0.f, -120.f, -240.f };
+
+	/** 转向时长（秒）；<= 0 表示瞬间到位 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|UI", meta = (ClampMin = "0.0", Units = "s"))
+	float AbilityTurnDuration = 0.25f;
+
+	/**
+	 * 手动把属性 UI 转到某个槽位
+	 *
+	 * SlotIndex = -1（基础白方块）时保持当前朝向不动：白色方块没有属性面。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|UI")
+	void ApplyAbilityVisualSlot(int32 SlotIndex, bool bInstant = false);
+
+	// ---------- 方块发光 ----------
+
+	/**
+	 * 方块上"发光部件"的网格体（直接拖组件进来）
+	 *
+	 * 留空时自动找：Tag "AbilityGlow" → 名字 Cube → 名字含 lightcube / light / glow。
+	 * 本项目里这个组件实际叫 lightcube，用 M_CubeLight 材质，参数名 GlowColor。
+	 * 颜色会写到这个网格体【所有材质槽】，参数名对不上的槽自动忽略，
+	 * 所以不需要知道发光材质是第几号槽。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Glow")
+	TObjectPtr<UMeshComponent> AbilityGlowMesh;
+
+	/** 发光材质里暴露的颜色参数名（材质编辑器里那个参数的名字） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Glow")
+	FName GlowColorParam = TEXT("GlowColor");
+
+	/** 基础白方块（没有任何能力被选中）时的发光颜色 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Glow")
+	FLinearColor DefaultGlowColor = FLinearColor::White;
+
+	// ---------- 圆盘上的 Gem ----------
+
+	/**
+	 * 每个能力槽对应的 Gem 网格体（索引 0/1/2 = 火 / 雷 / 自然）
+	 *
+	 * 未解锁时隐藏、解锁时显示；亮度写到该网格体所有材质槽，参数名对不上就忽略。
+	 * 留空的格子会按名字自动补：FireGem / ThunderGem / NatureGem。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|UI")
+	TArray<TObjectPtr<UMeshComponent>> AbilitySlotGems;
+
+	/** Gem 材质里暴露的亮度（标量）参数名 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Gem")
+	FName GemBrightnessParam = TEXT("Brightness");
+
+	/** 选中的那颗 Gem 的亮度 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Gem")
+	float GemSelectedBrightness = 1.f;
+
+	/** 已解锁但未选中的 Gem 亮度 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Gem")
+	float GemUnlockedBrightness = 0.25f;
+
+	/** 未解锁 Gem 的亮度（可见性已关，这里给 0 更保险） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|Gem")
+	float GemLockedBrightness = 0.f;
+
+	/** 按当前解锁状态刷新三颗 Gem 的可见性（蓝图也能手动调） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|UI")
+	void RefreshAbilityGems();
+
+	/** 按当前选中能力刷新方块发光颜色与三颗 Gem 的亮度（蓝图也能手动调） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Glow")
+	void RefreshAbilityVisualColors();
+
+	/**
+	 * 调试：把角色上所有网格体、它们的材质槽和暴露出来的参数名打到 Output Log
+	 *
+	 * BeginPlay 会自动打一次。发光颜色 / Gem 亮度不生效时，先看这段日志：
+	 * 里面列出的组件名就是 AbilityGlowMesh 该拖的东西，参数名就是 GlowColorParam 该填的值。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Glow")
+	void DebugPrintMaterialComponents();
+
+protected:
+	/** 新能力解锁：把对应 Gem 打开 */
+	UFUNCTION()
+	void HandleAbilityGranted(UCS_CubeAbilityDataAsset* Ability);
+
 private:
 	/** 打印一次翻转显示链路状态（固定 key，屏幕上只留最新一条） */
 	void DebugPrintFlip(const TCHAR* Where);
@@ -120,6 +232,45 @@ private:
 
 	/** 显示刷新用的定时器；动画结束即清空 */
 	FTimerHandle DisplayTimerHandle;
+
+	// ---------- 属性 UI 旋转状态 ----------
+
+	/** 转向动画的定时器；到位即清空 */
+	FTimerHandle AbilityTurnTimerHandle;
+
+	/** 本次转向已用时间（秒） */
+	float AbilityTurnElapsed = 0.f;
+
+	/** 本次转向的起 / 止角度（度，相对蓝图初始姿态） */
+	float AbilityTurnStartYaw = 0.f;
+	float AbilityTurnTargetYaw = 0.f;
+
+	/** 逻辑上当前停在哪一面的角度偏移；转向途中再切，就从这里继续 */
+	float AbilityVisualCurrentYaw = 0.f;
+
+	/** 蓝图里摆好的初始相对旋转；转向是在它上面叠加"绕本地 Z"的旋转 */
+	FRotator AbilityVisualBaseRotation = FRotator::ZeroRotator;
+
+	/** 没手动指定时按 Tag / 名字自动找属性 UI 枢轴 */
+	void ResolveAbilityVisualPivot();
+
+	/** 没手动指定时按名字补 Gem 组件（FireGem / ThunderGem / NatureGem） */
+	void ResolveAbilityGems();
+
+	/** 没手动指定时按 Tag / 名字自动找发光网格体 */
+	void ResolveAbilityGlowMesh();
+
+	/** 起播一次转向；bInstant 或时长为 0 时直接到位 */
+	void StartAbilityTurn(float TargetYaw, bool bInstant);
+
+	/** 定时器回调：推进一步 */
+	void StepAbilityTurn();
+
+	/** 把"角度偏移"写到枢轴上（绕枢轴本地 Z 轴叠加） */
+	void CommitAbilityVisualYaw(float YawOffset);
+
+	/** 与方块翻转同一条曲线（quintic），两处观感一致 */
+	static float QuinticCurve(float U);
 
 	bool bIsNatureRooted = false;
 	uint8 SavedMovementMode = 0;
