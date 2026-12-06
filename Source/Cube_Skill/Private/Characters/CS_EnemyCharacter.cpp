@@ -14,10 +14,16 @@
 #include "Engine/World.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/CS_ElementComponent.h"
+#include "Components/CS_AbilityCollectionComponent.h"
+#include "Ability/CS_CubeAbilityDataAsset.h"
+#include "Characters/CS_PlayerCharacter.h"
 #include "GAS/Abilities/CS_AbilitySystemComponent.h"
 #include "GAS/Abilities/CS_HitReact.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NiagaraComponent.h"
+
+// unity build 会把多个 cpp 拼成一个编译单元，日志分类名必须全项目唯一。
+DEFINE_LOG_CATEGORY_STATIC(LogCSAbilityGrant, Log, All);
 
 
 ACS_EnemyCharacter::ACS_EnemyCharacter()
@@ -87,6 +93,13 @@ bool ACS_EnemyCharacter::IsCastingSkill() const
 void ACS_EnemyCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// 能力发放和 GAS 无关，放在 ASC 判空之前绑定，
+	// 免得某些没配 ASC 的小怪即使掉了能力也发不出去。
+	if (HealthComponent)
+	{
+		HealthComponent->OnDeath.AddDynamic(this, &ACS_EnemyCharacter::HandleEnemyDeath);
+	}
 	
 	if(!IsValid(GetAbilitySystemComponent())) return;
 	
@@ -97,6 +110,45 @@ void ACS_EnemyCharacter::BeginPlay()
 	if(!HasAuthority()) return;
 
 	GiveStartupAbilities();
+}
+
+
+void ACS_EnemyCharacter::HandleEnemyDeath(AActor* DamageCauser)
+{
+	// 没配"掉落什么"的敌人（小怪）直接跳过。
+	if (!GrantedAbility)
+	{
+		return;
+	}
+
+	// 只在服务器发：客户端自己销毁敌人时不应重复解锁。
+	if (!HasAuthority())
+	{
+		return;
+	}
+
+	// 按伤害归因约定，DamageCauser 是玩家角色而不是控制器
+	// （见 ELEMENT.md 3.4）；这里只认玩家角色，别的一律不发。
+	ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(DamageCauser);
+	if (!Player)
+	{
+		return;
+	}
+
+	UCS_AbilityCollectionComponent* Collection = Player->FindComponentByClass<UCS_AbilityCollectionComponent>();
+	if (!Collection)
+	{
+		UE_LOG(LogCSAbilityGrant, Warning,
+			TEXT("%s 身上没有 CS 能力集合组件，无法发放 %s。"),
+			*GetNameSafe(Player), *GetNameSafe(GrantedAbility));
+		return;
+	}
+
+	const bool bNewlyUnlocked = Collection->GrantAbility(GrantedAbility.Get());
+
+	UE_LOG(LogCSAbilityGrant, Log, TEXT("%s 击杀 %s → 能力 %s（%s）"),
+		*GetNameSafe(Player), *GetNameSafe(this), *GetNameSafe(GrantedAbility.Get()),
+		bNewlyUnlocked ? TEXT("新解锁") : TEXT("已拥有"));
 }
 
 

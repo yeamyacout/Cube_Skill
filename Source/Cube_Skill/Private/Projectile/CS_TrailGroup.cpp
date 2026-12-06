@@ -11,7 +11,11 @@
 #include "GameplayTagContainer.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
+#include "NiagaraComponent.h"
+#include "NiagaraTypes.h"
+#include "NiagaraSystem.h"
 #include "Projectile/CS_CubeProjectile.h"
+#include "Projectile/CS_TrailFXUtility.h"
 #include "Projectile/CS_TrailMark.h"
 #include "Status/CS_StatusTypes.h"
 #include "TimerManager.h"
@@ -83,6 +87,166 @@ void ACS_TrailGroup::UnregisterMark(ACS_TrailMark* Mark)
 }
 
 
+void ACS_TrailGroup::SetTrailSplineVFXActor(AActor* InActor)
+{
+	TrailSplineVFXActor = InActor;
+}
+
+
+void ACS_TrailGroup::SetPathTriggeredVisual(
+	UNiagaraSystem* InFX,
+	float InFXScale,
+	bool bInOverrideTint,
+	const FLinearColor& InTint,
+	float InTransitionDuration)
+{
+	PathTriggeredFX = InFX;
+	PathTriggeredFXScale = FMath::Max(InFXScale, 0.01f);
+	bPathOverrideTint = bInOverrideTint;
+	PathTriggeredTint = InTint;
+	PathTransitionDuration = FMath::Max(InTransitionDuration, 0.f);
+}
+
+
+void ACS_TrailGroup::SwapTrailSplineVisual()
+{
+	// 一条轨迹只换一次，重复换会反复建组件、反复清粒子
+	if (bTrailVisualSwapped)
+	{
+		return;
+	}
+
+	AActor* SplineActor = TrailSplineVFXActor.Get();
+	if (!SplineActor)
+	{
+		// 样条 Actor 已被寿命定时器收掉，或本条轨迹不是样条模式
+		return;
+	}
+
+	UNiagaraComponent* OldComp = SplineActor->FindComponentByClass<UNiagaraComponent>();
+	if (!OldComp || !OldComp->GetAsset())
+	{
+		return;
+	}
+
+	// ---------- 方案 A：只覆盖颜色参数（首选，粒子零中断） ----------
+	//
+	// 很多时候"换特效"其实只是换了个颜色（本项目 NS_Spline_MiasmaBoil 与
+	// NS_Spline_MiasmaBoil1 的唯一差异就是 User.Tint），这种时候去换系统
+	// 纯属自找空缺：旧粒子被清空、新系统要重新攒满整条路径。
+	if (bPathOverrideTint)
+	{
+		bTrailVisualSwapped = true;
+
+		OldComp->SetVariableLinearColor(FName("User.Tint"), PathTriggeredTint);
+
+		// 校验参数是否存在：setter 遇到名字/类型不匹配是静默失败的，
+		// 不校验的话表现为"触发了但颜色没变"，很难查。
+		// 注意：无论校验结果如何都保留上面的设置，避免校验误判把功能挡掉。
+		const FNiagaraVariable TintVar(FNiagaraTypeDefinition::GetColorDef(), FName("User.Tint"));
+		const bool bHasTint = OldComp->GetAsset()->GetExposedParameters().IndexOf(TintVar) != INDEX_NONE;
+
+		if (bHasTint)
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[轨迹触发] 路径颜色已覆盖为 (%.2f,%.2f,%.2f)（不换系统，粒子不中断）"),
+				PathTriggeredTint.R, PathTriggeredTint.G, PathTriggeredTint.B);
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[轨迹触发] %s 的参数表里没找到 User.Tint，颜色可能不生效；")
+				TEXT("请改用交叉淡化，或在资产里加一个 User.Tint 变量。"),
+				*GetNameSafe(OldComp->GetAsset()));
+		}
+		return;
+	}
+
+	// ---------- 方案 B：换成另一个系统，交叉淡化兜底 ----------
+	if (!PathTriggeredFX || OldComp->GetAsset() == PathTriggeredFX)
+	{
+		// 没配新系统，或本来就是同一个系统：什么都不用做
+		return;
+	}
+
+	// 不依赖样条的特效走逐点生成（由各 TrailMark 自己 SpawnSystemAtLocation），
+	// 这里只负责"整条样条视觉"的替换，避免两套同时生成。
+	if (!CS_TrailFXUtility::IsSplineDependent(PathTriggeredFX))
+	{
+		return;
+	}
+
+	bTrailVisualSwapped = true;
+	CrossFadeTrailVisual(SplineActor, OldComp, PathTriggeredFX);
+}
+
+
+void ACS_TrailGroup::CrossFadeTrailVisual(
+	AActor* SplineActor,
+	UNiagaraComponent* OldComp,
+	UNiagaraSystem* NewSystem)
+{
+	UWorld* World = GetWorld();
+	if (!World || !SplineActor || !OldComp || !NewSystem)
+	{
+		return;
+	}
+
+	// 新组件挂到旧组件同一个父节点上：
+	// 这样引擎取样条时 GetAttachmentRootActor() 仍是这个 SplineActor，
+	// 会找到同一个 USplineComponent，新特效才会沿原路径生成而不是回到世界原点。
+	USceneComponent* AttachParent = OldComp->GetAttachParent();
+	if (!AttachParent)
+	{
+		AttachParent = SplineActor->GetRootComponent();
+	}
+
+	UNiagaraComponent* NewComp = NewObject<UNiagaraComponent>(SplineActor);
+	if (!NewComp)
+	{
+		return;
+	}
+
+	// 先挂接并注册，再 SetAsset：
+	// SetAsset 会重建模拟实例，组件已注册时才会立刻创建渲染/模拟状态。
+	NewComp->SetupAttachment(AttachParent);
+	NewComp->SetAutoActivate(false);
+	NewComp->RegisterComponent();
+
+	NewComp->SetAsset(NewSystem);
+	NewComp->SetWorldLocationAndRotation(
+		OldComp->GetComponentLocation(), OldComp->GetComponentRotation());
+	NewComp->SetRelativeScale3D(FVector(PathTriggeredFXScale));
+
+	// Progress 默认是 1（整条铺满）：C++ 建的组件没有蓝图 Timeline 驱动，
+	// 不会像蓝图那样从 0 再长一遍，切换瞬间就是满的。
+	NewComp->Activate(/*bReset=*/true);
+
+	// 旧组件只 Deactivate，绝不调 SetAsset / Destroy：
+	// Deactivate 只是停止发射，已经在飞的粒子按各自寿命自然排空，
+	// 正好盖住新特效长起来之前的这段时间 —— 这就是"没有空缺"的关键。
+	OldComp->Deactivate();
+
+	TWeakObjectPtr<UNiagaraComponent> WeakOld(OldComp);
+	FTimerHandle TransitionHandle;
+	World->GetTimerManager().SetTimer(
+		TransitionHandle,
+		FTimerDelegate::CreateWeakLambda(World, [WeakOld]()
+		{
+			if (UNiagaraComponent* StillThere = WeakOld.Get())
+			{
+				StillThere->DestroyComponent();
+			}
+		}),
+		PathTransitionDuration,
+		/*bLoop=*/false);
+
+	UE_LOG(LogTemp, Warning,
+		TEXT("[轨迹触发] 路径视觉交叉淡化到 %s（缩放=%.2f，过渡=%.2fs，旧粒子自然排空）"),
+		*GetNameSafe(NewSystem), PathTriggeredFXScale, PathTransitionDuration);
+}
+
+
 void ACS_TrailGroup::TriggerWholeTrail(ACS_CubeProjectile* Cube, FGameplayTag CubeTag)
 {
 	// ★ 去重：同一颗方块只触发一次整条轨迹
@@ -106,6 +270,13 @@ void ACS_TrailGroup::TriggerWholeTrail(ACS_CubeProjectile* Cube, FGameplayTag Cu
 
 	// 触发只换色：不再重置组寿命，轨迹按原本的出生时间到期。
 	// （需要"激活后统一延长"时再在这里改。）
+
+	// 雷碰到自然轨迹 = 组合触发：把整条路径的毒气换成配置的触发特效。
+	// 只换系统不换 Actor，新特效沿原样条生长，位置不会跑偏。
+	if (CubeTag.MatchesTag(CSElementTags::Lightning()))
+	{
+		SwapTrailSplineVisual();
+	}
 
 	// 进入"已激活"状态：之后经过这条轨迹的敌人都会被僵直
 	bActivated = true;

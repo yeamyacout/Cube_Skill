@@ -11,6 +11,7 @@
 #include "NiagaraSystem.h"
 #include "Projectile/CS_CubeProjectile.h"
 #include "Projectile/CS_TrailGroup.h"
+#include "Projectile/CS_TrailFXUtility.h"
 
 ACS_TrailMark::ACS_TrailMark()
 {
@@ -124,50 +125,59 @@ void ACS_TrailMark::ExecuteTrailEffect(FGameplayTag CubeTag, float InEffectLifet
 	}
 	bTriggered = true;
 
-	// 被触发后把路径特效换成紫色，作为"这段路径已被激活"的视觉反馈。
+	// 被触发后把路径特效换成触发特效，作为"这段路径已被激活"的视觉反馈。
 	// 先销毁原特效再生成新的：同一个位置上叠两套特效会穿帮，
 	// 而且换掉比改颜色参数更可靠（不依赖资产内部是否暴露了颜色参数）。
-	if (UNiagaraSystem* PurpleFX = LoadPurpleFX())
+	// 触发特效没配置时什么都不生成：纯逻辑照常生效（整条轨迹导电僵直），
+	// 视觉由状态系统按数据资产的 Mark FX 表现。
+	if (UNiagaraSystem* ConfiguredFX = LoadTriggeredFX())
 	{
-		if (TrailFXComponent)
+		// 依赖样条数据接口的特效不能当普通组件生成：
+		// 样条只能从"所属 Actor 的 SplineComponent"取，TrailMark 上没有样条组件，
+		// 采样恒为 (0,0,0)，粒子会全部堆在【世界原点】。
+		// 这类特效由轨迹组在触发时换到整条轨迹的样条 Actor 上（SwapTrailSplineVisual）。
+		if (CS_TrailFXUtility::IsSplineDependent(ConfiguredFX))
 		{
-			TrailFXComponent->Deactivate();
-			TrailFXComponent->DestroyComponent();
-			TrailFXComponent = nullptr;
+			UE_LOG(LogTemp, Log,
+				TEXT("[TrailMark] %s 的触发特效 %s 依赖样条，交由轨迹组的样条 Actor 换用。"),
+				*GetName(), *GetNameSafe(ConfiguredFX));
 		}
+		else
+		{
+			if (TrailFXComponent)
+			{
+				TrailFXComponent->Deactivate();
+				TrailFXComponent->DestroyComponent();
+				TrailFXComponent = nullptr;
+			}
 
-		// 同样用世界坐标生成，不挂到本 Actor（本 Actor 是隐藏的）
-		TrailFXComponent = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
-			GetWorld(),
-			PurpleFX,
-			GetActorLocation(),
-			FRotator::ZeroRotator,
-			FVector(PendingFXScale),
-			/*bAutoDestroy=*/false,
-			/*bAutoActivate=*/true);
+			// 同样用世界坐标生成，不挂到本 Actor（本 Actor 是隐藏的）
+			TrailFXComponent = UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+				GetWorld(),
+				ConfiguredFX,
+				GetActorLocation(),
+				FRotator::ZeroRotator,
+				FVector(TriggeredFXScale),
+				/*bAutoDestroy=*/false,
+				/*bAutoActivate=*/true);
 
-		// 标记为爆发型：这种特效需要周期性重播才能持续可见
-		bUsesBurstFX = true;
-		BurstReplayElapsed = 0.f;
+			// 标记为爆发型：这种特效需要周期性重播才能持续可见
+			bUsesBurstFX = true;
+			BurstReplayElapsed = 0.f;
+		}
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[TrailMark] %s 被触发（Tag=%s），特效切换为紫色"),
-		*GetName(), *CubeTag.ToString());
+	UE_LOG(LogTemp, Log, TEXT("[TrailMark] %s 被触发（Tag=%s）"), *GetName(), *CubeTag.ToString());
 }
 
 
-UNiagaraSystem* ACS_TrailMark::LoadPurpleFX() const
+UNiagaraSystem* ACS_TrailMark::LoadTriggeredFX() const
 {
-	if (TriggeredFX)
-	{
-		return TriggeredFX;
-	}
-
-	// 默认紫电特效；蓝图里可通过 SetTriggeredFX 换成别的
-	static const TCHAR* const DefaultPurplePath =
-		TEXT("/Game/AbsorbtionFX/FX/NS_Absorption_Purple.NS_Absorption_Purple");
-
-	return LoadObject<UNiagaraSystem>(nullptr, DefaultPurplePath);
+	// 只认蓝图/调用方配置的资源。
+	// 这里以前有一段硬编码的 NS_Absorption_Purple 兜底，
+	// 导致在数据资产里改"导电"特效完全没效果（那条链路根本不看数据资产），
+	// 所以删掉：没配置就不生成额外特效，视觉全部交给状态系统的 Mark FX。
+	return TriggeredFX;
 }
 
 

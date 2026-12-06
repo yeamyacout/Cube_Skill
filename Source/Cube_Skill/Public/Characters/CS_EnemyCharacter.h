@@ -9,6 +9,7 @@
 class UCS_AbilitySystemComponent;
 class UCS_HealthComponent;
 class UCS_ElementComponent;
+class UCS_CubeAbilityDataAsset;
 class UAbilitySystemComponent;
 class UGameplayAbility;
 class UAnimMontage;
@@ -31,6 +32,16 @@ public:
 	/** 属性容器：火 / 自然、毒、减速、灼烧、导电都挂在这里 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Element")
 	TObjectPtr<UCS_ElementComponent> ElementComponent;
+
+	/**
+	 * 击杀本敌人后，玩家获得的能力
+	 *
+	 * 留空表示这个敌人不掉能力（例如孢子小怪）。
+	 * 伤害归因已经由 HealthComponent 的 OnDeath(DamageCauser) 提供，
+	 * 这里只声明"掉什么"，不需要关心是谁打死的。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Ability")
+	TObjectPtr<UCS_CubeAbilityDataAsset> GrantedAbility;
 
 	/**
 	 * 孢子小怪的同时存活上限（全项目唯一的数字来源）
@@ -119,6 +130,15 @@ protected:
 	
 	
 	void GiveStartupAbilities();
+
+	/**
+	 * 死亡回调：把 GrantedAbility 发给击杀者（玩家）
+	 *
+	 * 只认 DamageCauser 是玩家角色的情况；环境伤害 / 自杀 / 被别人打死都不发。
+	 * 必须标 UFUNCTION()：动态委托靠反射找函数。
+	 */
+	UFUNCTION()
+	void HandleEnemyDeath(AActor* DamageCauser);
 
 private:
 	/** 出生点缓存（BeginPlay 时记录，供读档点复活使用） */

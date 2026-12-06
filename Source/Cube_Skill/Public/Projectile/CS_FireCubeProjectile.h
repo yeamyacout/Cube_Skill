@@ -60,15 +60,6 @@ public:
 
 protected:
 	virtual void BeginPlay() override;
-
-	/**
-	 * 每帧更新火舌朝向
-	 *
-	 * 方块飞行中会随玩家旋转而改变朝向（方块翻转 / 视角变化），
-	 * 火舌若只在生成时定一次方向，旋转后就会喷错位置。
-	 * 这里参照自然方块两侧喷毒的做法，持续把火舌重新摆到当前喷射方向。
-	 */
-	virtual void Tick(float DeltaSeconds) override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	/** 基类状态变化：进入收回时停火 */
@@ -95,16 +86,6 @@ protected:
 
 	/** 优先使用 BP 里挂好的火舌；不足时才 Spawn 兜底 */
 	void AcquireFlameTongues();
-
-	/**
-	 * 按方块当前朝向重新摆放两侧火舌
-	 *
-	 * 方块转向后调用，保证火舌始终对准两个喷射面。
-	 */
-	void RepositionFlameTongues();
-
-	/** 上一次对齐火舌时的方块朝向，用于判断是否需要重新摆放 */
-	FQuat LastTongueOrientation = FQuat::Identity;
 
 	/** 收集挂在方块上的火舌（ChildActorComponent / 直接 Attach 都支持） */
 	void FindAttachedFlameTongues(TArray<ACS_FlameTongue*>& OutTongues) const;

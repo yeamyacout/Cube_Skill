@@ -2,10 +2,12 @@
 
 #include "Actor/CS_LightningAnchorActor.h"
 #include "BehaviorTree/BlackboardComponent.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
 #include "Math/RotationMatrix.h"
@@ -88,6 +90,10 @@ namespace
 
 			Damaged.Add(Other);
 			Other->TakeDamage(PathDamage, FDamageEvent(), Character->GetController(), Character);
+
+			// 被闪现路径扫到：镜头前起电弧，命中一次刷新时长。
+			// 上面的循环已经筛成玩家控制的 Pawn，直接通知即可。
+			UCS_ScreenEffectComponent::AddExposureTo(Other, CSTag::CSStatus::Lightning);
 		}
 	}
 

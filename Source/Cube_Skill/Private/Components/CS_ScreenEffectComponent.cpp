@@ -19,48 +19,54 @@ void UCS_ScreenEffectComponent::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// 配了相机特效就在开局把 Niagara 实例建好（不激活）：
-	// 系统实例是在 SetAsset 时创建的，提前建好，第一次被烧到才不会卡一下。
-	if (CameraFXSystem)
+	// 开局把每个元素的 Niagara 实例都建好（不激活）：
+	// 系统实例是在 SetAsset 时创建的，提前建好，第一次被命中才不会卡一下。
+	for (const FCS_ScreenEffectDef& Def : Effects)
 	{
-		EnsureCameraFX();
+		if (Def.FXSystem)
+		{
+			EnsureCameraFX(Def);
+		}
 	}
 }
 
 void UCS_ScreenEffectComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
 	// 相机特效是运行时建的：跟着组件一起销毁，不然会留在 World 里。
-	if (CameraFXComp)
+	for (TPair<FGameplayTag, TObjectPtr<UNiagaraComponent>>& Pair : CameraFXComps)
 	{
-		CameraFXComp->Deactivate();
-		CameraFXComp->DestroyComponent();
-		CameraFXComp = nullptr;
+		if (UNiagaraComponent* Comp = Pair.Value)
+		{
+			Comp->Deactivate();
+			Comp->DestroyComponent();
+		}
 	}
-	bCameraFXActive = false;
+	CameraFXComps.Empty();
 
 	Super::EndPlay(EndPlayReason);
 }
 
-bool UCS_ScreenEffectComponent::HasDef(const FGameplayTag& EffectTag) const
+const FCS_ScreenEffectDef* UCS_ScreenEffectComponent::FindDef(const FGameplayTag& EffectTag) const
 {
 	if (!EffectTag.IsValid())
 	{
-		return false;
+		return nullptr;
 	}
 
 	for (const FCS_ScreenEffectDef& Def : Effects)
 	{
 		if (Def.EffectTag == EffectTag)
 		{
-			return true;
+			return &Def;
 		}
 	}
-	return false;
+	return nullptr;
 }
 
 void UCS_ScreenEffectComponent::AddExposure(FGameplayTag EffectTag, float DurationOverride)
 {
-	if (!HasDef(EffectTag))
+	const FCS_ScreenEffectDef* Def = FindDef(EffectTag);
+	if (!Def)
 	{
 		if (bLogDebug)
 		{
@@ -74,7 +80,7 @@ void UCS_ScreenEffectComponent::AddExposure(FGameplayTag EffectTag, float Durati
 	FCSActiveScreenEffect& State = ActiveEffects.FindOrAdd(EffectTag);
 	// 不清 bSustained：玩家可能正站在火墙里同时被喷火打到，
 	// 这种情况下火墙的「持续」判定不能被一次命中打回倒计时。
-	State.Remaining = DurationOverride >= 0.f ? DurationOverride : CameraFXDuration;
+	State.Remaining = DurationOverride >= 0.f ? DurationOverride : Def->Duration;
 
 	RefreshTickState();
 
@@ -87,31 +93,39 @@ void UCS_ScreenEffectComponent::AddExposure(FGameplayTag EffectTag, float Durati
 
 void UCS_ScreenEffectComponent::SetSustained(FGameplayTag EffectTag, bool bInside)
 {
-	if (!HasDef(EffectTag))
+	const FCS_ScreenEffectDef* Def = FindDef(EffectTag);
+	if (!Def)
 	{
 		return;
 	}
 
 	FCSActiveScreenEffect& State = ActiveEffects.FindOrAdd(EffectTag);
-	State.bSustained = bInside;
 
-	if (bInside)
+	// 计数而不是覆盖：毒气区可以重叠，退出其中一个不代表真的离开了。
+	State.SustainedCount = bInside
+		? State.SustainedCount + 1
+		: FMath::Max(0, State.SustainedCount - 1);
+
+	const bool bWasSustained = State.bSustained;
+	State.bSustained = State.SustainedCount > 0;
+
+	if (State.bSustained)
 	{
-		// 在火里：倒计时清零，靠 bSustained 撑住。
+		// 在里面：倒计时清零，靠 bSustained 撑住。
 		State.Remaining = 0.f;
 	}
-	else if (State.Remaining <= 0.f)
+	else if (bWasSustained && State.Remaining <= 0.f)
 	{
-		// 刚离开：开始算时长，之后自动熄。
-		State.Remaining = CameraFXDuration;
+		// 最后一个持续源也离开了：开始算残留时长，之后自动熄。
+		State.Remaining = Def->Duration;
 	}
 
 	RefreshTickState();
 
 	if (bLogDebug)
 	{
-		UE_LOG(LogCSScreenEffect, Log, TEXT("持续状态：%s -> %s"),
-			*EffectTag.ToString(), bInside ? TEXT("在火里") : TEXT("已离开"));
+		UE_LOG(LogCSScreenEffect, Log, TEXT("持续状态：%s -> %s（当前持续源 %d 个）"),
+			*EffectTag.ToString(), bInside ? TEXT("进入") : TEXT("离开"), State.SustainedCount);
 	}
 }
 
@@ -120,11 +134,17 @@ void UCS_ScreenEffectComponent::ClearAllEffects()
 	for (TPair<FGameplayTag, FCSActiveScreenEffect>& Pair : ActiveEffects)
 	{
 		Pair.Value.bSustained = false;
+		Pair.Value.SustainedCount = 0;
 		Pair.Value.Remaining = 0.f;
+
+		// 顺手把该元素的特效应停掉，不必等下一次 Tick。
+		if (const FCS_ScreenEffectDef* Def = FindDef(Pair.Key))
+		{
+			SetCameraFXActive(*Def, Pair.Value, false);
+		}
 	}
 
 	RefreshTickState();
-	SetCameraFXActive(false);
 }
 
 void UCS_ScreenEffectComponent::RefreshTickState()
@@ -144,6 +164,12 @@ void UCS_ScreenEffectComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 
 	for (TPair<FGameplayTag, FCSActiveScreenEffect>& Pair : ActiveEffects)
 	{
+		const FCS_ScreenEffectDef* Def = FindDef(Pair.Key);
+		if (!Def)
+		{
+			continue;
+		}
+
 		FCSActiveScreenEffect& State = Pair.Value;
 
 		if (!State.bSustained && State.Remaining > 0.f)
@@ -151,13 +177,14 @@ void UCS_ScreenEffectComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 			State.Remaining = FMath::Max(0.f, State.Remaining - DeltaTime);
 		}
 
-		if (State.bSustained || State.Remaining > 0.f)
+		const bool bWantsActive = State.bSustained || State.Remaining > 0.f;
+		SetCameraFXActive(*Def, State, bWantsActive);
+
+		if (bWantsActive)
 		{
 			bAnyActive = true;
 		}
 	}
-
-	SetCameraFXActive(bAnyActive);
 
 	// 全部熄了就不再每帧空转。
 	if (!bAnyActive)
@@ -166,21 +193,31 @@ void UCS_ScreenEffectComponent::TickComponent(float DeltaTime, ELevelTick TickTy
 	}
 }
 
-void UCS_ScreenEffectComponent::EnsureCameraFX()
+UNiagaraComponent* UCS_ScreenEffectComponent::EnsureCameraFX(const FCS_ScreenEffectDef& Def)
 {
-	if (CameraFXComp || !CameraFXSystem)
+	if (!Def.FXSystem)
 	{
-		return;
+		return nullptr;
+	}
+
+	// 已经建过就直接返回；资产被换过则下面重建。
+	if (UNiagaraComponent* Existing = CameraFXComps.FindRef(Def.EffectTag))
+	{
+		if (Existing->GetAsset() == Def.FXSystem)
+		{
+			return Existing;
+		}
+		Existing->Deactivate();
+		Existing->DestroyComponent();
+		CameraFXComps.Remove(Def.EffectTag);
 	}
 
 	AActor* Owner = GetOwner();
 	if (!Owner)
 	{
-		return;
+		return nullptr;
 	}
 
-	// 优先挂到相机上：镜头一转头/转身，特效跟着走，不会留在原地。
-	// 玩家身上没有相机时退回根组件，至少能看见，不会静默失败。
 	USceneComponent* AttachParent = Owner->FindComponentByClass<UCameraComponent>();
 	if (!AttachParent)
 	{
@@ -188,13 +225,18 @@ void UCS_ScreenEffectComponent::EnsureCameraFX()
 	}
 	if (!AttachParent)
 	{
-		return;
+		return nullptr;
 	}
 
-	UNiagaraComponent* Comp = NewObject<UNiagaraComponent>(Owner, TEXT("CS_CameraScreenFX"));
+	// 组件名带上 Tag，方便在 World Outliner / 调试时看清楚是哪个元素的特效。
+	// 用 MakeUniqueObjectName：资产被热替换时旧组件还没被 GC，同名会撞车。
+	const FName CompName = MakeUniqueObjectName(
+		Owner, UNiagaraComponent::StaticClass(),
+		FName(*FString::Printf(TEXT("CS_CameraFX_%s"), *Def.EffectTag.ToString())));
+	UNiagaraComponent* Comp = NewObject<UNiagaraComponent>(Owner, CompName);
 	if (!Comp)
 	{
-		return;
+		return nullptr;
 	}
 
 	// 先关自动激活再注册：默认激活会在 SetAsset 之前空跑一帧。
@@ -210,84 +252,86 @@ void UCS_ScreenEffectComponent::EnsureCameraFX()
 	if (!bAttached)
 	{
 		UE_LOG(LogCSScreenEffect, Warning,
-			TEXT("相机特效挂载到 %s 失败：特效将固定在原地。"), *GetNameSafe(AttachParent));
+			TEXT("相机特效 %s 挂载到 %s 失败：特效将固定在原地。"),
+			*Def.EffectTag.ToString(), *GetNameSafe(AttachParent));
 	}
 
 	// 这是「贴在镜头上的画面元素」，不该往场景里投阴影。
 	Comp->SetCastShadow(false);
 
-	Comp->SetAsset(CameraFXSystem, /*bResetExistingOverrideParameters=*/ true);
-	Comp->SetRelativeLocation(CameraFXOffset);
-	Comp->SetRelativeRotation(CameraFXRotation);
-	Comp->SetRelativeScale3D(CameraFXScale);
+	Comp->SetAsset(Def.FXSystem, /*bResetExistingOverrideParameters=*/ true);
+	Comp->SetRelativeLocation(Def.Offset);
+	Comp->SetRelativeRotation(Def.Rotation);
+	Comp->SetRelativeScale3D(Def.Scale);
 
-	CameraFXComp = Comp;
+	CameraFXComps.Add(Def.EffectTag, Comp);
 
-	// 创建只发生一次，所以这条日志常开：出问题时能一眼看出挂到了谁身上。
-	UE_LOG(LogCSScreenEffect, Log, TEXT("相机特效已创建：资产 %s，挂在 %s（%s）"),
-		*GetNameSafe(CameraFXSystem),
-		*GetNameSafe(AttachParent),
-		bAttached ? TEXT("挂载成功") : TEXT("挂载失败"));
+	if (bLogDebug)
+	{
+		UE_LOG(LogCSScreenEffect, Log, TEXT("相机特效已创建：%s -> %s，挂在 %s（%s）"),
+			*Def.EffectTag.ToString(),
+			*GetNameSafe(Def.FXSystem),
+			*GetNameSafe(AttachParent),
+			bAttached ? TEXT("挂载成功") : TEXT("挂载失败"));
+	}
+
+	return Comp;
 }
 
-void UCS_ScreenEffectComponent::SetCameraFXActive(bool bActive)
+void UCS_ScreenEffectComponent::ReattachCameraFX(UNiagaraComponent* Comp, const FCS_ScreenEffectDef& Def)
 {
-	if (!CameraFXSystem)
+	if (!Comp || Comp->GetAttachParent())
 	{
 		return;
 	}
 
-	EnsureCameraFX();
-	if (!CameraFXComp)
+	USceneComponent* Camera = GetOwner() ? GetOwner()->FindComponentByClass<UCameraComponent>() : nullptr;
+	if (!Camera)
 	{
 		return;
 	}
 
-	// 防御：挂载父组件被销毁或重建时，组件会掉出挂载树、变换定死在世界里。
-	// 这里每帧只判断一次指针，成本可以忽略，但能自愈「特效留在原地」。
-	if (!CameraFXComp->GetAttachParent())
+	// 挂载父组件被销毁或重建时，组件会掉出挂载树、变换定死在世界里。
+	// 这里重新挂回去并恢复摆放，能自愈「特效留在原地」。
+	Comp->AttachToComponent(Camera, FAttachmentTransformRules::KeepRelativeTransform);
+	Comp->SetRelativeLocation(Def.Offset);
+	Comp->SetRelativeRotation(Def.Rotation);
+	Comp->SetRelativeScale3D(Def.Scale);
+}
+
+void UCS_ScreenEffectComponent::SetCameraFXActive(const FCS_ScreenEffectDef& Def,
+	FCSActiveScreenEffect& State, bool bActive)
+{
+	UNiagaraComponent* Comp = EnsureCameraFX(Def);
+	if (!Comp)
 	{
-		if (USceneComponent* Camera = GetOwner() ? GetOwner()->FindComponentByClass<UCameraComponent>() : nullptr)
-		{
-			CameraFXComp->AttachToComponent(Camera, FAttachmentTransformRules::KeepRelativeTransform);
-			CameraFXComp->SetRelativeLocation(CameraFXOffset);
-			CameraFXComp->SetRelativeRotation(CameraFXRotation);
-			CameraFXComp->SetRelativeScale3D(CameraFXScale);
-		}
+		return;
 	}
 
-	// 蓝图里运行时换了资产也要跟上（SetAsset 会清掉旧的覆写参数）。
-	if (CameraFXComp->GetAsset() != CameraFXSystem)
-	{
-		CameraFXComp->SetAsset(CameraFXSystem, /*bResetExistingOverrideParameters=*/ true);
-		CameraFXComp->SetRelativeLocation(CameraFXOffset);
-		CameraFXComp->SetRelativeRotation(CameraFXRotation);
-		CameraFXComp->SetRelativeScale3D(CameraFXScale);
-		bCameraFXActive = false;
-	}
+	ReattachCameraFX(Comp, Def);
 
 	// 状态没变就别重复调 Activate/Deactivate，避免每次 Tick 都重置系统。
-	if (bActive == bCameraFXActive)
+	if (bActive == State.bFXActive)
 	{
 		return;
 	}
-	bCameraFXActive = bActive;
+	State.bFXActive = bActive;
 
 	if (bActive)
 	{
-		CameraFXComp->Activate(/*bReset=*/ false);
+		Comp->Activate(/*bReset=*/ false);
 
-		if (!CameraFXIntensityParam.IsNone())
+		if (!Def.IntensityParam.IsNone())
 		{
 			// 参数名和类型对不上时 Niagara 会静默忽略，不会报错。
-			CameraFXComp->SetVariableFloat(CameraFXIntensityParam, 1.f);
+			Comp->SetVariableFloat(Def.IntensityParam, 1.f);
 		}
 	}
 	else
 	{
-		// 用 Deactivate 而不是 DeactivateImmediate：让已经喷出来的粒子烧完再散，
-		// 离开火源时是「渐渐熄」而不是硬切。
-		CameraFXComp->Deactivate();
+		// 用 Deactivate 而不是 DeactivateImmediate：让已经喷出来的粒子散完，
+		// 离开时是「渐渐熄」而不是硬切。
+		Comp->Deactivate();
 	}
 }
 

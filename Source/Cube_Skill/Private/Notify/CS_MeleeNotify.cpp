@@ -3,13 +3,23 @@
 
 #include "Notify/CS_MeleeNotify.h"
 
+#include "Camera/CS_MeleeHitCameraShake.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetMathLibrary.h"
 #include "Kismet/KismetSystemLibrary.h"
 
 // 攻击判定的专用日志分类，Output Log 里过滤 "CS_Melee" 即可。
 DEFINE_LOG_CATEGORY_STATIC(LogCSMelee, Log, All);
+
+UCS_MeleeNotify::UCS_MeleeNotify()
+{
+	// 普通小怪一刀是最轻的打击感，默认就挂近战专用的小幅震动。
+	HitCameraShake = UCS_MeleeHitCameraShake::StaticClass();
+}
 
 void UCS_MeleeNotify::NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration,
                                   const FAnimNotifyEventReference& EventReference)
@@ -145,5 +155,42 @@ void UCS_MeleeNotify::SendEventToActor(TArray<FHitResult> HitResults, USkeletalM
 		}
 
 		UGameplayStatics::ApplyDamage(PlayerCharacter, Damage, Source ? Source->GetInstigatorController() : nullptr, Source, nullptr);
+
+		// 只有走到这里才是「真的打中并结算了伤害」的那一次：
+		// 同一次挥刀的后续帧会命中 AlreadyHit 提前 continue，所以震动不会重复叠。
+		PlayHitCameraShake(PlayerCharacter);
+	}
+}
+
+void UCS_MeleeNotify::PlayHitCameraShake(AActor* Victim) const
+{
+	if (!HitCameraShake || !Victim)
+	{
+		return;
+	}
+
+	// 专用服务器不渲染画面，震动白跑一次，直接跳过。
+	const UWorld* World = Victim->GetWorld();
+	if (!World || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// 优先震动「被打中的这个玩家」自己的相机；
+	// 拿不到（或其控制器不在本地）时退回 0 号玩家控制器，和火球命中同一套写法。
+	APawn* Pawn = Cast<APawn>(Victim);
+	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+	if (!PC || !PC->IsLocalController())
+	{
+		PC = UGameplayStatics::GetPlayerController(Victim, 0);
+		if (!PC || !PC->IsLocalController())
+		{
+			return;
+		}
+	}
+
+	if (APlayerCameraManager* CameraManager = PC->PlayerCameraManager)
+	{
+		CameraManager->StartCameraShake(HitCameraShake, FMath::Max(CameraShakeScale, 0.f));
 	}
 }

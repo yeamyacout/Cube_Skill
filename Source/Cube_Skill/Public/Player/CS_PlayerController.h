@@ -8,10 +8,13 @@
 #include "CS_PlayerController.generated.h"
 
 struct FInputActionValue;
+struct FKey;
 class UInputAction;
 class UInputMappingContext;
+class UInputComponent;
 class ACS_CubeProjectile;
 class UCS_CubeRotationComponent;
+class UCS_AbilityCollectionComponent;
 class ACS_EnemyCharacter;
 /**
  * 
@@ -86,30 +89,66 @@ private:
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Projectile|Switch")
 	TSubclassOf<ACS_CubeProjectile> DefaultProjectileClass;
 
-	/** 当前选中的方块索引（-1 = 初始方块） */
+	/** 当前选中的方块索引（-1 = 初始方块）；仅在没挂能力组件时使用 */
 	UPROPERTY(VisibleAnywhere, Category = "CS|Projectile|Switch")
 	int32 CurrentProjectileIndex = -1;
 
-	/** 上一次选中的特殊方块索引（按 T 回切用） */
+	/** 上一次选中的特殊方块索引（按 T 回切用）；仅在没挂能力组件时使用 */
 	UPROPERTY(VisibleAnywhere, Category = "CS|Projectile|Switch")
 	int32 LastSpecialProjectileIndex = 0;
 
-	/** 当前是否处于初始方块状态 */
+	/** 当前是否处于初始方块状态；仅在没挂能力组件时使用 */
 	UPROPERTY(VisibleAnywhere, Category = "CS|Projectile|Switch")
 	bool bUsingDefaultProjectile = true;
 
 public:
-	/** 切换到指定索引的方块；越界会被忽略 */
+	/**
+	 * 切换到指定索引的方块
+	 *
+	 * 身上挂了 UCS_AbilityCollectionComponent 时以组件为准：
+	 * 该槽未解锁会被忽略（越界同理）；没挂组件才退回旧的 SwitchableProjectiles 数组。
+	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Projectile|Switch")
 	void SelectProjectileType(int32 Index);
 
-	/** 当前方块索引（-1 表示初始方块） */
+	/** 当前方块索引（-1 表示初始方块）；有组件时读组件的选中槽 */
 	UFUNCTION(BlueprintPure, Category = "CS|Projectile|Switch")
-	int32 GetCurrentProjectileIndex() const { return CurrentProjectileIndex; }
+	int32 GetCurrentProjectileIndex() const;
 
-	/** 当前是否使用初始方块 */
+	/** 当前是否使用初始方块；有组件时 = 组件没有选中任何属性槽 */
 	UFUNCTION(BlueprintPure, Category = "CS|Projectile|Switch")
-	bool IsUsingDefaultProjectile() const { return bUsingDefaultProjectile; }
+	bool IsUsingDefaultProjectile() const;
+
+	/** 取得角色身上的能力集合组件（未挂时返回空，按键退回旧数组逻辑） */
+	UFUNCTION(BlueprintPure, Category = "CS|Ability")
+	UCS_AbilityCollectionComponent* GetAbilityCollection() const;
+
+	// ---------- 调试键（G/H/J/B/L/U/I/O/P，仅用于开发验证） ----------
+
+	/**
+	 * 调试：解锁指定槽位
+	 *
+	 * 资产来源：先找能力组件 StartingAbilities 里同槽的那一项，
+	 * 找不到再扫描内存里已加载的同槽能力资产。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Debug")
+	void DebugUnlockAbilitySlot(int32 SlotIndex);
+
+	/** 调试：三个槽全部解锁 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Debug")
+	void DebugUnlockAllAbilities();
+
+	/** 调试：三格全部锁回、选中回到基础白方块（Gem 全部隐藏） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Debug")
+	void DebugResetAbilities();
+
+	/** 调试：直接把属性 UI 转到某槽，不看解锁状态（单独验证旋转动画） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Debug")
+	void DebugPreviewAbilitySlot(int32 SlotIndex);
+
+	/** 调试：把解锁 / 选中状态打到屏幕和 Output Log */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Debug")
+	void DebugPrintAbilityState();
 
 	/**
 	 * 读取已解锁的可切换方块列表
@@ -123,6 +162,12 @@ public:
 	}
 
 private:
+	/** 调试键回调：按 Key 分发（字母调试键共用这一个函数） */
+	void HandleAbilityDebugKey(FKey Key);
+
+	/** 注册调试键；F 键不在 IMC 里，走原生键绑定 */
+	void BindAbilityDebugKeys(UInputComponent* InInputComponent);
+
 	/** 数字键 1/2/3 切换方块 */
 	void SelectType1();
 	void SelectType2();

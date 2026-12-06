@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Engine/EngineTypes.h"
 #include "NiagaraSystem.h"
 #include "Projectile/CS_CubeProjectile.h"
 #include "CS_NatureCubeProjectile.generated.h"
@@ -99,32 +100,106 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "1.0", Units = "cm"))
 	float TrailSpacing = 80.f;
 
+	/**
+	 * 轨迹特效相对飞行路径的位置偏移（cm，世界方向）
+	 *
+	 * 这类瘴气特效的【原点在雾的底边】，粒子从曲线往上飘成长，
+	 * 直接把飞行路径当曲线点会让雾整体"压在"方块下方，看起来偏低。
+	 * 想抬高就加 Z（比如 60~120），想左右挪就调 X/Y。
+	 * 对样条模式和逐点模式同时生效。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (Units = "cm"))
+	FVector TrailFXOffset = FVector(0.f, 0.f, 0.f);
+
 	/** 轨迹标记的缩放 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
 	float TrailFXScale = 1.f;
 
 	/**
-	 * 轨迹特效的发射球面半径（cm）
+	 * 整条路径被触发后，换成这个特效
 	 *
-	 * 瘴气特效的 User.Extent 是粒子发射的球形半径，
-	 * 太小会导致粒子挤在一点、几乎不可见。
+	 * 只有【没勾颜色覆盖】时才会用到：此时改成双组件交叉淡化 ——
+	 * 新系统挂到同一个 Actor 上，旧组件只 Deactivate 让粒子自然排空，
+	 * 所以不会再出现"中间空一段"。
+	 *
+	 * 要求：这个特效必须也依赖样条（NS_Spline_* 系列），否则会退回逐点生成。
 	 */
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "10.0", Units = "cm"))
-	float TrailFXExtent = 250.f;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	TObjectPtr<UNiagaraSystem> PathTriggeredFX;
+
+	/**
+	 * 触发后是否只改颜色（推荐开启）
+	 *
+	 * 路径特效换了系统就意味着"旧粒子清空 + 新系统重新攒满"，
+	 * 中间必然空一段。而多数"换特效"其实只是换颜色，
+	 * 这时直接覆盖 User.Tint 即可无缝过渡：粒子一个都不中断。
+	 *
+	 * 开启后 PathTriggeredFX 不再生效。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	bool bOverridePathTint = false;
+
+	/** 触发后的路径颜色（对应 Niagara 的 User.Tint），仅 bOverridePathTint 开启时生效 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (EditCondition = "bOverridePathTint"))
+	FLinearColor PathTriggeredTint = FLinearColor(0.095f, 0.f, 1.f, 1.f);
+
+	/**
+	 * 交叉淡化的过渡时长（秒）
+	 *
+	 * 仅在不勾颜色覆盖、且 PathTriggeredFX 是另一个系统时生效。
+	 * 旧组件在这个时间后销毁，它的残余粒子按资产里的粒子寿命自然消散；
+	 * 所以这个值最好 >= 该资产的粒子寿命，否则旧粒子会被硬切掉。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (ClampMin = "0.0", Units = "s"))
+	float PathTransitionDuration = 3.f;
+
+	/**
+	 * 路径触发特效的缩放
+	 *
+	 * 作用于样条特效组件本身；若资产内部用绝对尺寸参数控制大小，
+	 * 这里可能看不出变化，此时改资产里的 User 参数。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
+	float PathTriggeredFXScale = 1.f;
+
+	/**
+	 * 是否覆盖样条特效的外观参数
+	 *
+	 * 默认【关闭】：NS_Spline_MiasmaBoil 的参数是归一化量纲
+	 * （Extent 默认 0.05、_Size 默认 100），按 cm 硬塞会让雾直接看不见。
+	 * 只有确认知道这些参数的语义时才打开。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	bool bOverrideSplineFXParams = false;
+
+	/**
+	 * 轨迹特效的发射球面半径
+	 *
+	 * 仅逐点模式（不依赖样条的特效）或开启 bOverrideSplineFXParams 时生效。
+	 * 瘴气这类样条特效的 User.Extent 是归一化值，不要按 cm 填。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
+	float TrailFXExtent = 0.05f;
 
 	/** 轨迹特效亮度（User._Brightness），默认值偏暗 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0"))
 	float TrailFXBrightness = 2.f;
 
 	/**
-	 * 是否使用样条特效（整条路径一个）
+	 * 是否整条路径共用一个样条特效（默认开启）
 	 *
-	 * 关闭（默认）：每个路径点生成一个 TrailFX，适合绿色雾等普通特效。
-	 * 开启：整条路径共用一个 TrailSplineVFXClass 样条特效，
-	 *       适合 Spline VFX 这类依赖样条数据接口的资源。
+	 * 注意：瘴气系统(NS_Spline_MiasmaBoil / MiasmaBoil1)内部 7 个发射器都用
+	 * SampleSplinePositionByUnitDistanceWS 取位置，拿不到样条时采样恒为
+	 * (0,0,0)，粒子会全部堆在【世界原点】。所以这类特效必须由自带
+	 * SplineComponent 的蓝图（TrailSplineVFXClass）承载，不能逐点生成。
+	 *
+	 * 只有确认某个特效【不】依赖样条（如普通球形喷雾）时，
+	 * 才关掉它走逐点生成，每个路径点一个独立实例。
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
-	bool bUseSplineTrail = false;
+	bool bUseSplineTrail = true;
 
 	/**
 	 * 轨迹的样条特效蓝图
@@ -250,6 +325,21 @@ private:
 	 * 粒子永远来不及积累，画面上一片空白。
 	 */
 	bool bTrailSplineInitialized = false;
+
+	/**
+	 * 样条特效的销毁定时器
+	 *
+	 * 样条特效整条路径只有一个 Actor，没有"每个点各自到期"的机制，
+	 * 必须自己按 TrailLifetime 把它收掉，否则雾迹会一直留在场上。
+	 */
+	FTimerHandle TrailSplineLifetimeHandle;
+
+	/**
+	 * 把样条特效的销毁时间往后推 TrailLifetime
+	 *
+	 * 每新增一个路径点调用一次：还在飞就续期，停手后整条雾迹一起消失。
+	 */
+	void RefreshTrailSplineLifetime();
 
 	/**
 	 * 把当前收集到的路径点写入瘴气样条
