@@ -5,6 +5,7 @@
 
 #include "AIController.h"
 #include "Actor/CS_ArenaBarrier.h"
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CS_HealthComponent.h"
 #include "Engine/World.h"
@@ -516,6 +517,11 @@ void ACS_CheckpointManager::ExecuteRespawn()
 	// 3. 复位敌人
 	ResetEnemies();
 
+	// 3.5 复位刷怪盒：已击败的永久失效，没击败的重新武装
+	//    必须排在 ResetEnemies 之后 —— 那些敌人已经被上面销毁，
+	//    盒子会发现自己的引用失效，从而只做状态复位，不会二次销毁。
+	ResetTriggerBoxes();
+
 	// 4. 通知场景里的空气墙落下：玩家回到门外后要重新走进来才会再次升起
 	{
 		TArray<AActor*> Barriers;
@@ -730,6 +736,42 @@ void ACS_CheckpointManager::ResetEnemies()
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已重建敌人 %d / %d 个"), SpawnedCount, Plans.Num());
+}
+
+
+void ACS_CheckpointManager::ResetTriggerBoxes()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	/*
+	 * 用 GetAllActorsOfClass 而不是自己维护一张表：
+	 * 盒子是关卡里摆好的，数量少，而且关卡流式加载/切换后列表会自动是对的。
+	 * 反过来把盒子指针存进 GameInstance 反而会在换关卡后留下野指针。
+	 */
+	TArray<AActor*> FoundBoxes;
+	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyTriggerBox::StaticClass(), FoundBoxes);
+
+	int32 ReArmedCount = 0;
+	for (AActor* Actor : FoundBoxes)
+	{
+		if (ACS_EnemyTriggerBox* TriggerBox = Cast<ACS_EnemyTriggerBox>(Actor))
+		{
+			if (!TriggerBox->IsEnemyDefeated() && TriggerBox->HasTriggered())
+			{
+				ReArmedCount++;
+			}
+
+			// 具体规则在盒子内部：已击败就什么都不做，没击败就清场并重新武装
+			TriggerBox->ResetForRespawn();
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已处理 %d 个刷怪盒，其中 %d 个重新武装"),
+		FoundBoxes.Num(), ReArmedCount);
 }
 
 

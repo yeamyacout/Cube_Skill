@@ -1,0 +1,106 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "Blueprint/UserWidget.h"
+#include "CS_MainMenuWidget.generated.h"
+
+class ACS_MainMenuCube;
+class UButton;
+class UWidget;
+
+/**
+ * 主菜单面板：开始游戏 / 退出游戏 + 拖拽方块区域
+ *
+ * 拖拽为什么写在 Widget 里而不是方块上：
+ *   只有控件能收到鼠标事件。方块在世界里，它的碰撞在 UIOnly 输入模式下
+ *   拿不到鼠标，所以必须由控件把"鼠标这次移动了多少"转给方块。
+ *   方块本体只负责按位移旋转（见 ACS_MainMenuCube::ApplyDrag）。
+ *
+ * 三个易错点（都已在 .cpp 里处理，改动时别退回去）：
+ *   1. 不能用 GetInputMouseDelta —— 在 UI 里它恒为 0，必须自己算帧间差
+ *   2. 按住左键时 OnMouseEnter/Leave 不触发 —— 热区判定只在按下那一刻做一次
+ *   3. 必须 CaptureMouse —— 否则鼠标移出热区拖拽就断了
+ */
+UCLASS()
+class CUBE_SKILL_API UCS_MainMenuWidget : public UUserWidget
+{
+	GENERATED_BODY()
+
+public:
+	/**
+	 * 绑定要拖拽的方块
+	 *
+	 * 由 PlayerController 在 CreateWidget 之后调用。
+	 * 用弱引用保存：关卡里方块被销毁（切关）时自动失效，不会野指针。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|MainMenu")
+	void SetPreviewCube(ACS_MainMenuCube* InCube);
+
+protected:
+	virtual void NativeOnInitialized() override;
+	virtual void NativeDestruct() override;
+
+	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnMouseMove(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+	virtual FReply NativeOnMouseButtonUp(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+
+	UFUNCTION()
+	void HandleStartClicked();
+
+	UFUNCTION()
+	void HandleQuitClicked();
+
+	/**
+	 * 「开始游戏」按钮
+	 *
+	 * BindWidget 表示必须存在：WBP 里少一个同名按钮会在编译时报错，
+	 * 比运行时空指针崩溃好定位得多。命名必须完全一致（区分大小写）。
+	 */
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UButton> StartButton;
+
+	/** 「退出游戏」按钮，命名要求同上 */
+	UPROPERTY(meta = (BindWidget))
+	TObjectPtr<UButton> QuitButton;
+
+	/**
+	 * 拖拽热区
+	 *
+	 * 只是范围标记，不需要挂任何事件：代码里用它的几何判断
+	 * "按下这一刻鼠标是不是落在这里面"。
+	 * 用 BindWidgetOptional，允许 WBP 里暂时不摆（那样就是全屏都能拖）。
+	 */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UWidget> DragArea;
+
+	/** 点「开始游戏」要加载的关卡（短名即可，如 L_CursedPlateau3） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|MainMenu")
+	FName StartLevelName = TEXT("L_CursedPlateau3");
+
+	/**
+	 * 开始游戏时是否清空存档进度
+	 *
+	 * 默认清空 = "新游戏"。如果以后要做「继续游戏」，把它关掉，
+	 * 并通过 CS_GameInstance::HasPlayerState() 判断有没有存档可读。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|MainMenu")
+	bool bResetProgressOnStart = true;
+
+private:
+	/** 拖拽的方块（弱引用，见 SetPreviewCube 注释） */
+	TWeakObjectPtr<ACS_MainMenuCube> PreviewCube;
+
+	/** 是否正在拖拽 */
+	bool bDragging = false;
+
+	/**
+	 * 上一帧的鼠标屏幕坐标
+	 *
+	 * 用 FVector2f 而不是 FVector2D：GetScreenSpacePosition() 在 5.8 返回
+	 * FDeprecateSlateVector2D（实质是 FVector2f），这样写不会有精度转换告警。
+	 */
+	FVector2f LastMousePos = FVector2f::ZeroVector;
+
+	/** 判断某个屏幕坐标是否落在拖拽热区内；没配 DragArea 时视为全屏可拖 */
+	bool IsInsideDragArea(const FVector2f& ScreenPos) const;
+};

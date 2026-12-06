@@ -61,6 +61,15 @@ protected:
 	/** 把指定敌人复位到初始位置与满血 */
 	void ResetEnemies();
 
+	/**
+	 * 复位场景里的刷怪盒
+	 *
+	 * 规则：打过这个盒子刷出来的怪 -> 盒子永久失效；
+	 *       还没打过 -> 盒子重新武装，玩家再进去会重新刷。
+	 *       规则本身在 ACS_EnemyTriggerBox::ResetForRespawn 里，这里只负责挨个通知。
+	 */
+	void ResetTriggerBoxes();
+
 	/** 绑定玩家血量组件 */
 	void BindPlayer();
 

@@ -27,7 +27,12 @@ public class Cube_Skill : ModuleRules
 		});
 
 		// Slate/SlateCore 用于淡入淡出遮罩和关卡切换时的加载界面
-		PrivateDependencyModuleNames.AddRange(new string[] { "Slate", "SlateCore" });
+		// AssetRegistry：加载界面靠它取出目标地图的全部依赖包
+		// MoviePlayer：OpenLevel 阻塞主线程期间盖一层纯黑（走独立线程，UMG 做不到）
+		PrivateDependencyModuleNames.AddRange(new string[]
+		{
+			"Slate", "SlateCore", "AssetRegistry", "MoviePlayer"
+		});
 		
 		// Uncomment if you are using online features
 		// PrivateDependencyModuleNames.Add("OnlineSubsystem");
