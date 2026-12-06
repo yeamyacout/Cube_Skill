@@ -118,9 +118,92 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn", meta = (ClampMin = "0.0", Units = "s"))
 	float InvulnerableAfterRespawn = 1.f;
 
+	// ---------- 死亡布娃娃 ----------
+
+	/** 是否在死亡时播放布娃娃倒地 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll")
+	bool bEnableDeathRagdoll = true;
+
+	/** 布娃娃持续时长（秒），倒够这段时间再传回存档点 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll",
+		meta = (ClampMin = "0.1", Units = "s"))
+	float RagdollDuration = 2.f;
+
+	/** 布娃娃期间相机拉远做第三人称，方便看到自己倒下 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll")
+	bool bSwitchToThirdPersonOnDeath = true;
+
+	/** 死亡相机离尸体的距离（cm） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll",
+		meta = (ClampMin = "100.0", Units = "cm"))
+	float DeathCameraDistance = 500.f;
+
+	/** 死亡相机俯角（度）：45 = 从斜上方往下看 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll",
+		meta = (ClampMin = "-89.0", ClampMax = "89.0"))
+	float DeathCameraPitch = -45.f;
+
+	/** 切换到死亡相机的过渡时长（秒） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Ragdoll",
+		meta = (ClampMin = "0.0", Units = "s"))
+	float DeathCameraBlendTime = 0.5f;
+
+	/**
+	 * 让玩家进入布娃娃状态
+	 *
+	 * 做法（顺序很重要，反了会报"Body is set to simulate physics but
+	 * Collision Enabled is incompatible"并且完全不生效）：
+	 *   1. 先确保骨骼网格的碰撞已经开启（PhysicalOnly）
+	 *   2. 再开 SetSimulatePhysics
+	 *   3. 最后关胶囊碰撞，让胶囊不再绊住身体
+	 */
+	void EnterRagdoll(APawn* Pawn);
+
+	/** 布娃娃计时结束：恢复玩家并开始复活流程 */
+	void FinishRagdollAndRespawn();
+
+	/**
+	 * 生成死亡相机并切过去
+	 *
+	 * 为什么不直接改玩家自己的 SpringArm：
+	 * 相机臂每帧被角色/控制器逻辑覆写，改了会被顶回来；
+	 * 而且复活时还原稍有偏差就永久改变玩家视角。
+	 * 社区通行做法是生成一个独立的 CameraActor，
+	 * 用 SetViewTargetWithBlend 切过去，复活时切回来再销毁。
+	 */
+	void SpawnDeathCamera(APawn* Pawn);
+
+	/** 切回玩家相机并销毁死亡相机 */
+	void DestroyDeathCamera();
+
 private:
 	/** 是否正在复活流程中 */
 	bool bRespawning = false;
+
+	/**
+	 * 是否正在播死亡布娃娃
+	 *
+	 * 单独一个标记的原因：布娃娃阶段 bRespawning 已经置位用于挡住重复死亡，
+	 * 但 Tick 里的"死亡兜底检测"看到血量归零会抢先触发复活，
+	 * 导致布娃娃刚倒下就被传送走。这里用它把兜底检测挡在布娃娃期间之外。
+	 */
+	bool bInDeathRagdoll = false;
+
+	/** 死亡期间用的独立相机（复活时销毁，不碰玩家自己的相机） */
+	UPROPERTY()
+	TObjectPtr<class ACameraActor> DeathCamera;
+
+	/**
+	 * 布娃娃之前的骨骼网格相对变换
+	 *
+	 * 网格相对胶囊一般不是零（典型是 Z=-88 让脚踩在胶囊底）。
+	 * 布娃娃结束后必须还原成这个值，写死成 ZeroVector 会让身体
+	 * 跑到胶囊中心，视角和视觉都会错位——这是踩过的坑。
+	 */
+	FTransform SavedMeshRelativeTransform;
+
+	/** 是否成功记录了网格变换 */
+	bool bMeshTransformSaved = false;
 
 	/** 剩余黑屏时间 */
 	float RespawnTimer = 0.f;
