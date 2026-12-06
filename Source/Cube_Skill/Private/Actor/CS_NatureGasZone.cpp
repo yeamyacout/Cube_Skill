@@ -2,12 +2,19 @@
 
 #include "AIController.h"
 #include "BehaviorTree/BlackboardComponent.h"
+#include "Camera/CS_PoisonTickCameraShake.h"
+#include "Camera/CameraModifier_CameraShake.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_HealthComponent.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/SphereComponent.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
@@ -40,6 +47,9 @@ ACS_NatureGasZone::ACS_NatureGasZone()
 	{
 		GasSystem = GasFinder.Object;
 	}
+
+	// 中毒跳伤默认就带一下镜头晃动；不想要的话在蓝图里把 PoisonCameraShake 清空。
+	PoisonCameraShake = UCS_PoisonTickCameraShake::StaticClass();
 }
 
 void ACS_NatureGasZone::BeginPlay()
@@ -88,6 +98,10 @@ void ACS_NatureGasZone::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	if (ACS_PlayerCharacter* Player = ResolveOverlappingPlayer())
 	{
 		Player->ExitNatureGasSlow(SlowRecoverySeconds);
+
+		// 毒气区到寿命销毁时玩家可能还站在里面，EndOverlap 不保证会来：
+		// 这里主动收掉持续中毒标记，否则镜头前的毒雾会一直亮着。
+		UCS_ScreenEffectComponent::SetSustainedOn(Player, CSTag::CSStatus::Poison, false);
 		OverlappingPlayer.Reset();
 	}
 
@@ -158,16 +172,34 @@ void ACS_NatureGasZone::OnSphereBeginOverlap(
 	bool bFromSweep,
 	const FHitResult& SweepResult)
 {
-	if (!IsPlayerVictim(OtherActor) || DamagePerTick <= 0.f)
+	if (!IsPlayerVictim(OtherActor))
 	{
 		return;
 	}
 
+	// StartZone 会手动补扫一次「生成时就已站在里面」的玩家；
+	// 如果引擎随后又发了一遍 BeginOverlap，这里会被调用两次。
+	// 用 OverlappingPlayer 拦掉重复，避免持续计数被加两遍。
+	const bool bAlreadyTracked = (OverlappingPlayer.Get() == OtherActor);
 	OverlappingPlayer = OtherActor;
 
 	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(OtherActor))
 	{
 		Player->EnterNatureGasSlow(SlowRatio);
+	}
+
+	// 站进毒气区：镜头前持续起毒雾，离开后才开始算残留。
+	// 走 Sustained 而不是 AddExposure：毒气是「在里面就一直中毒」，不是命中一下。
+	// 组件内部按计数记，多个毒气区重叠时不会互相取消。
+	// 放在伤害判定之前：表现不该依赖 DamagePerTick 是否配了值。
+	if (!bAlreadyTracked)
+	{
+		UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Poison, true);
+	}
+
+	if (DamagePerTick <= 0.f)
+	{
+		return;
 	}
 
 	UWorld* World = GetWorld();
@@ -196,17 +228,25 @@ void ACS_NatureGasZone::OnSphereEndOverlap(
 		return;
 	}
 
-	if (OverlappingPlayer.Get() == OtherActor)
+	// 只有「这个毒区确实登记过这个玩家」才处理。
+	// EndPlay 里已经主动收过持续标记并 Reset 了 OverlappingPlayer，
+	// 销毁时引擎再补发一次 EndOverlap，这里直接忽略，避免重复扣减持续计数、
+	// 也避免把减速恢复算两遍。
+	if (OverlappingPlayer.Get() != OtherActor)
 	{
-		OverlappingPlayer.Reset();
+		return;
 	}
+
+	OverlappingPlayer.Reset();
+	StopDamageTimer();
 
 	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(OtherActor))
 	{
 		Player->ExitNatureGasSlow(SlowRecoverySeconds);
 	}
 
-	StopDamageTimer();
+	// 离开毒气区：进入残留计时，毒雾自己淡掉。
+	UCS_ScreenEffectComponent::SetSustainedOn(OtherActor, CSTag::CSStatus::Poison, false);
 }
 
 void ACS_NatureGasZone::ApplyDamageTick()
@@ -218,6 +258,12 @@ void ACS_NatureGasZone::ApplyDamageTick()
 		return;
 	}
 
+	// 记下跳伤前的血量：ApplyDamage 不返回结果，只能靠前后对比判断这次有没有真的扣血。
+	// 玩家已死亡 / 无敌时伤害会被吞掉，那时候不该晃屏。
+	const ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(PlayerActor);
+	const UCS_HealthComponent* Health = Player ? Player->HealthComponent : nullptr;
+	const float HealthBefore = Health ? Health->GetHealth() : -1.f;
+
 	AActor* Causer = DamageCauser.Get();
 	UGameplayStatics::ApplyDamage(
 		PlayerActor,
@@ -225,6 +271,59 @@ void ACS_NatureGasZone::ApplyDamageTick()
 		Causer ? Causer->GetInstigatorController() : GetInstigatorController(),
 		Causer ? Causer : this,
 		nullptr);
+
+	// 只有这次确实掉了血才震屏。
+	// 拿不到血量的情况（理论上不会：毒气只伤 ACS_PlayerCharacter）按「扣了血」处理，
+	// 免得以后换了别的玩家类就再也震不动。
+	const bool bHealthKnown = Health != nullptr && HealthBefore >= 0.f;
+	if (!bHealthKnown || Health->GetHealth() < HealthBefore)
+	{
+		PlayPoisonCameraShake(PlayerActor);
+	}
+}
+
+void ACS_NatureGasZone::PlayPoisonCameraShake(AActor* Victim) const
+{
+	if (!PoisonCameraShake || !Victim)
+	{
+		return;
+	}
+
+	// 专用服务器不渲染画面，震动白跑一次，直接跳过。
+	const UWorld* World = Victim->GetWorld();
+	if (!World || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// 优先震动「中毒的这个玩家」自己的相机；拿不到时退回 0 号玩家控制器，
+	// 和近战、火球命中同一套写法。
+	APawn* Pawn = Cast<APawn>(Victim);
+	APlayerController* PC = Pawn ? Cast<APlayerController>(Pawn->GetController()) : nullptr;
+	if (!PC || !PC->IsLocalController())
+	{
+		PC = UGameplayStatics::GetPlayerController(Victim, 0);
+		if (!PC || !PC->IsLocalController())
+		{
+			return;
+		}
+	}
+
+	APlayerCameraManager* CameraManager = PC->PlayerCameraManager;
+	if (!CameraManager)
+	{
+		return;
+	}
+
+	// 走 FAddCameraShakeParams 而不是 StartCameraShake(Class, Scale)：
+	// 只有这个重载能传 DurationOverride，让时长能在毒气区蓝图里直接调。
+	FAddCameraShakeParams Params;
+	Params.Scale = FMath::Max(CameraShakeScale, 0.f);
+	if (CameraShakeDuration > 0.f)
+	{
+		Params.DurationOverride = CameraShakeDuration;
+	}
+	CameraManager->StartCameraShake(PoisonCameraShake, Params);
 }
 
 void ACS_NatureGasZone::StopDamageTimer()

@@ -15,8 +15,10 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
+#include "NiagaraSystem.h"
 #include "Projectile/CS_TrailGroup.h"
 #include "Projectile/CS_TrailMark.h"
+#include "Projectile/CS_TrailFXUtility.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -60,6 +62,7 @@ namespace CSANatureCubeLocals
 			Delay,
 			/*bLoop=*/false);
 	}
+
 }
 
 
@@ -102,8 +105,26 @@ void ACS_NatureCubeProjectile::BeginPlay()
 	bTrailStarted = false;
 	bTrailActive = true;
 
+	// 只有【真的】依赖样条数据接口的特效才必须走整条样条模式。
+	// 原因：这类系统的粒子位置由样条采样决定，而样条只能从"所属 Actor 的
+	// SplineComponent"取到，直接 SpawnSystemAtLocation 会让粒子全部落到世界原点。
+	if (!bUseSplineTrail && CS_TrailFXUtility::IsSplineDependent(TrailFX))
+	{
+		bUseSplineTrail = true;
+
+		UE_LOG(LogTemp, Warning,
+			TEXT("[自然轨迹] TrailFX(%s) 依赖样条数据接口，已切换为整条样条模式（否则粒子会在世界原点）"),
+			*GetNameSafe(TrailFX));
+	}
+
 	// 生成左右两侧的喷毒特效
 	SpawnSideSpray();
+
+	// 启动时打一行模式日志，方便排查"特效在哪出现"这类问题
+	UE_LOG(LogTemp, Warning, TEXT("[自然轨迹] 模式=%s 特效=%s 间距=%.0f 寿命=%.1f 偏移=(%.0f,%.0f,%.0f)"),
+		bUseSplineTrail ? TEXT("整条样条") : TEXT("逐点生成"),
+		*GetNameSafe(TrailFX), TrailSpacing, TrailLifetime,
+		TrailFXOffset.X, TrailFXOffset.Y, TrailFXOffset.Z);
 }
 
 
@@ -338,7 +359,7 @@ void ACS_NatureCubeProjectile::SpawnTrailMark()
 	}
 	else
 	{
-		SpawnPointFX(MarkLocation);
+		SpawnPointFX(MarkLocation + TrailFXOffset);
 	}
 
 	// 在这个位置生成一个路径点 Actor（碰撞 + 接口），
@@ -418,9 +439,10 @@ AActor* ACS_NatureCubeProjectile::EnsureTrailSplineActor()
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
 
 	// 与雷电一致：用 位置 + 旋转 生成，不用 Identity 变换
-	const FVector SpawnLocation = TrailSplinePoints.Num() > 0
+	// 同样带上视觉偏移，让 Actor 的包围盒/枢轴落在雾实际出现的位置
+	const FVector SpawnLocation = (TrailSplinePoints.Num() > 0
 		? TrailSplinePoints[0]
-		: GetActorLocation();
+		: GetActorLocation()) + TrailFXOffset;
 
 	AActor* SplineActor = World->SpawnActor<AActor>(
 		SplineClass, SpawnLocation, GetActorRotation(), Params);
@@ -428,6 +450,17 @@ AActor* ACS_NatureCubeProjectile::EnsureTrailSplineActor()
 	if (SplineActor)
 	{
 		TrailSplineActor = SplineActor;
+
+		// 新 Actor 是全新的 Niagara 组件，样条还没绑定，
+		// 必须让 UpdateTrailSpline 重新走一次初始化（否则粒子会堆在世界原点）。
+		bTrailSplineInitialized = false;
+
+		// 让轨迹组知道"整条视觉由这个 Actor 承载"，
+		// 触发换特效时就换它身上的系统。
+		if (ACS_TrailGroup* Group = ActiveTrailGroup.Get())
+		{
+			Group->SetTrailSplineVFXActor(SplineActor);
+		}
 
 		UE_LOG(LogTemp, Warning, TEXT("[自然轨迹] 生成瘴气 Actor: %s"),
 			*SplineActor->GetName());
@@ -459,10 +492,11 @@ void ACS_NatureCubeProjectile::UpdateTrailSpline()
 	}
 
 	// 用飞行经过的所有点重建样条，瘴气带会随飞行逐渐延长
+	// 每个点加上视觉偏移：这类特效原点在雾的底边，直接用路径当曲线会整体偏低
 	SplineComp->ClearSplinePoints(/*bUpdateSpline=*/false);
 	for (const FVector& Point : TrailSplinePoints)
 	{
-		SplineComp->AddSplinePoint(Point, ESplineCoordinateSpace::World, /*bUpdateSpline=*/false);
+		SplineComp->AddSplinePoint(Point + TrailFXOffset, ESplineCoordinateSpace::World, /*bUpdateSpline=*/false);
 	}
 	SplineComp->UpdateSpline();
 
@@ -476,25 +510,71 @@ void ACS_NatureCubeProjectile::UpdateTrailSpline()
 
 	if (NiagaraComp && !bTrailSplineInitialized)
 	{
-		// 只有第一次需要初始化。
+		// 只有第一次需要处理。
 		// 之后每次新增路径点只更新样条（UpdateSpline），绝不能再调 ReinitializeSystem ——
 		// 那个会清空所有已生成的粒子，而飞行中每秒会调用几十次，
 		// 结果就是粒子永远来不及积累，什么都看不到。
-		NiagaraComp->SetNiagaraVariableObject(TEXT("User.MySpline"), SplineComp);
-		NiagaraComp->SetNiagaraVariableObject(TEXT("MySpline"), SplineComp);
 
-		NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Brightness"), TrailFXBrightness);
-		NiagaraComp->SetNiagaraVariableFloat(TEXT("User.Extent"), TrailFXExtent);
-		NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Size"), TrailFXScale);
+		// 样条绑定不在这里做：这些系统的 MySpline 是【发射器内部】的数据接口，
+		// 不是 User 参数，SetNiagaraVariableObject 拿不到它（是空操作）。
+		// 引擎会按"所属 Actor 的第一个 USplineComponent"自动取作用样条
+		// （NiagaraDataInterfaceSpline.cpp: PerInstanceTick 的兜底分支），
+		// 所以只要 Actor 上有 SplineComponent，粒子就会沿曲线生成。
 
-		// 轨迹雾在空气中，关掉地面贴花避免大片黑斑
-		NiagaraComp->SetNiagaraVariableFloat(TEXT("User.DecalON"), 0.f);
+		// 外观参数默认【不覆盖】。
+		// 这个系统的默认值是 Extent=0.05、_Size=100 这种归一化量纲，
+		// 之前按 cm 写法硬塞（Extent=250、_Size=1）会把粒子放大范围打散、
+		// 又缩到 1% 尺寸，画面上就是"什么都没出现"。
+		if (bOverrideSplineFXParams)
+		{
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Brightness"), TrailFXBrightness);
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User.Extent"), TrailFXExtent);
+			// _Size 是百分比量纲：100 = 原始大小
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User._Size"), 100.f * TrailFXScale);
 
-		NiagaraComp->ReinitializeSystem();
-		NiagaraComp->Activate(true);
+			// 轨迹雾在空气中，关掉地面贴花避免大片黑斑
+			NiagaraComp->SetNiagaraVariableFloat(TEXT("User.DecalON"), 0.f);
+
+			NiagaraComp->ReinitializeSystem();
+		}
+
+		// 蓝图自己会在 BeginPlay 激活组件；这里只做"已激活就不要再重置"的处理，
+		// bReset=false 不会打断它正在播的生长动画。
+		NiagaraComp->Activate(/*bReset=*/false);
 
 		bTrailSplineInitialized = true;
 	}
+
+	// 每加一个点就把雾迹的销毁时间往后推，
+	// 否则整条样条特效会永久留在场上（它不像逐点特效那样有各自寿命）。
+	RefreshTrailSplineLifetime();
+}
+
+
+void ACS_NatureCubeProjectile::RefreshTrailSplineLifetime()
+{
+	AActor* SplineActor = TrailSplineActor.Get();
+	UWorld* World = GetWorld();
+	if (!World || !SplineActor)
+	{
+		return;
+	}
+
+	World->GetTimerManager().ClearTimer(TrailSplineLifetimeHandle);
+
+	// 同 ScheduleDestroyNiagara：用【世界】定时器，方块回收销毁后仍然生效
+	TWeakObjectPtr<AActor> WeakSplineActor(SplineActor);
+	World->GetTimerManager().SetTimer(
+		TrailSplineLifetimeHandle,
+		FTimerDelegate::CreateWeakLambda(World, [WeakSplineActor]()
+		{
+			if (AActor* Actor = WeakSplineActor.Get())
+			{
+				Actor->Destroy();
+			}
+		}),
+		FMath::Max(TrailLifetime, 0.1f),
+		/*bLoop=*/false);
 }
 
 
@@ -555,6 +635,15 @@ void ACS_NatureCubeProjectile::SpawnTrailMarkActor(const FVector& Location, UNia
 		return;
 	}
 
+	// 把"整条视觉的样条 Actor"和"触发后的表现"交给轨迹组。
+	// 触发时由组去处理：优先只改颜色（粒子不中断），
+	// 需要换系统时才走交叉淡化；直接 SetAsset 会清空粒子造成空缺。
+	Group->SetTrailSplineVFXActor(TrailSplineActor.Get());
+	Group->SetPathTriggeredVisual(
+		PathTriggeredFX, PathTriggeredFXScale,
+		bOverridePathTint, PathTriggeredTint,
+		PathTransitionDuration);
+
 	FActorSpawnParameters Params;
 	Params.Owner = GetOwner();
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;
@@ -570,6 +659,17 @@ void ACS_NatureCubeProjectile::SpawnTrailMarkActor(const FVector& Location, UNia
 
 	Mark->SetMarkLifetime(TrailLifetime);
 	Mark->SetTrailFX(FX, TrailFXScale);
+
+	// 整条路径被触发时要换用的特效。
+	// 样条模式下 FX 是空（视觉由样条 Actor 负责），
+	// 所以这里必须单独传，不能指望 SetTrailFX 带过来。
+	//
+	// 勾了"只改颜色"就不要再往下传：否则非样条特效会被每个点各生成一份，
+	// 变成"改了色又额外冒一层"，与"只换颜色"的意图冲突。
+	if (!bOverridePathTint)
+	{
+		Mark->SetTriggeredFX(PathTriggeredFX, PathTriggeredFXScale);
+	}
 
 	// 登记到组里，建立"我属于这条轨迹"的关系
 	Group->RegisterMark(Mark);

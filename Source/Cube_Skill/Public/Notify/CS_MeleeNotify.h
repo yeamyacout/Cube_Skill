@@ -6,6 +6,7 @@
 #include "Animation/AnimNotifies/AnimNotifyState.h"
 
 class AActor;
+class UCameraShakeBase;
 
 #include "CS_MeleeNotify.generated.h"
 
@@ -18,6 +19,8 @@ class CUBE_SKILL_API UCS_MeleeNotify : public UAnimNotifyState
 	GENERATED_BODY()
 	
 public:
+	UCS_MeleeNotify();
+
 	virtual void NotifyBegin(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float TotalDuration, const FAnimNotifyEventReference& EventReference) override;
 	virtual void NotifyTick(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, float FrameDeltaTime, const FAnimNotifyEventReference& EventReference) override;
 	virtual void NotifyEnd(USkeletalMeshComponent* MeshComp, UAnimSequenceBase* Animation, const FAnimNotifyEventReference& EventReference) override;
@@ -38,9 +41,26 @@ private:
 	UPROPERTY(EditAnywhere, Category = "CS|Damage")
 	float Damage{20.f};
 
+	/**
+	 * 打中玩家时给玩家相机的震动。默认用最轻的一档（小怪近战专用）。
+	 *
+	 * 留空则该次命中不震屏。
+	 * 注意这里只在「确实对玩家结算了伤害」的那一次触发，
+	 * 同一次挥刀后续帧里重复扫到同一个玩家不会重复震。
+	 */
+	UPROPERTY(EditAnywhere, Category = "CS|Camera")
+	TSubclassOf<UCameraShakeBase> HitCameraShake;
+
+	/** 震动强度倍率。默认满强度；想让小怪打人更轻就给 0.5 以下。 */
+	UPROPERTY(EditAnywhere, Category = "CS|Camera", meta = (ClampMin = "0.0"))
+	float CameraShakeScale{1.f};
+
 	TArray<FHitResult> PerformSphereTrace(USkeletalMeshComponent* MeshCom);
 
 	void SendEventToActor(TArray<FHitResult> HitResults , USkeletalMeshComponent* MeshCom);
+
+	/** 对被打中的玩家放一次镜头震动；专用服务器 / 非本地玩家上静默跳过 */
+	void PlayHitCameraShake(AActor* Victim) const;
 
 	/**
 	 * "这一刀已经打过谁"的记录

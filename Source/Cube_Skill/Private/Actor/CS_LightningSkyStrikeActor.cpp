@@ -1,10 +1,12 @@
 #include "Actor/CS_LightningSkyStrikeActor.h"
 
 #include "Camera/CS_FireWallExplosionCameraShake.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
@@ -290,6 +292,13 @@ void ACS_LightningSkyStrikeActor::ExecuteStrike()
 			FDamageEvent(),
 			GetInstigatorController(),
 			GetOwner() ? GetOwner() : this);
+
+		// 被天雷劈到：镜头前起电弧，命中一次刷新时长。
+		// 和上面的伤害判定用同一个 IsPlayerVictim，避免只认 ACS_PlayerCharacter 而漏判。
+		if (IsPlayerVictim(Other))
+		{
+			UCS_ScreenEffectComponent::AddExposureTo(Other, CSTag::CSStatus::Lightning);
+		}
 	}
 
 	if (World)

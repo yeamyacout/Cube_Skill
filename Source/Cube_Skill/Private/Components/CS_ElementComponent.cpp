@@ -17,6 +17,7 @@
 #include "NiagaraComponent.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
+#include "Projectile/CS_TrailFXUtility.h"
 #include "Status/CS_StatusDataAsset.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSElement, Log, All);
@@ -699,6 +700,17 @@ void UCS_ElementComponent::SpawnMarkFX(FCSActiveStatus& Status, const FCSStatusD
 	ACS_EnemyCharacter* Enemy = GetOwnerEnemy();
 	if (!Enemy)
 	{
+		return;
+	}
+
+	// 依赖样条数据接口的特效不能这样挂到角色身上：
+	// 样条只能取"所属 Actor 第一个 USplineComponent"，角色没有样条组件，
+	// 采样恒为 (0,0,0)，粒子会堆在【世界原点】。直接跳过并告警，避免原点冒特效。
+	if (CS_TrailFXUtility::IsSplineDependent(FX))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[状态特效] %s 的 MarkFX(%s) 依赖样条数据接口，挂到角色上会跑到世界原点，已跳过。请换不依赖样条的特效。"),
+			*Def.StatusTag.ToString(), *GetNameSafe(FX));
 		return;
 	}
 
