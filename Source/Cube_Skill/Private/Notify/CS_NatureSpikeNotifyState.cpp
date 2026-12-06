@@ -1,6 +1,8 @@
 #include "Notify/CS_NatureSpikeNotifyState.h"
 
 #include "Camera/CS_NatureSpikeCameraShake.h"
+#include "Camera/CameraModifier_CameraShake.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -8,6 +10,7 @@
 #include "Engine/World.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/Pawn.h"
+#include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
@@ -15,6 +18,26 @@
 
 namespace NatureSpikeNotify
 {
+	/**
+	 * 复刻引擎 APlayerCameraManager::CalcRadialShakeScale 的线性衰减（Falloff = 1）。
+	 *
+	 * 之所以自己算：PlayWorldCameraShake 没有强度参数、也没有时长参数，
+	 * 要传 FAddCameraShakeParams::DurationOverride 就只能自己遍历相机管理器。
+	 */
+	static float CalcRadialShakeScale(const FVector& CamLoc, const FVector& Epicenter,
+		float InnerRadius, float OuterRadius)
+	{
+		if (InnerRadius < OuterRadius)
+		{
+			float DistPct = ((Epicenter - CamLoc).Size() - InnerRadius) / (OuterRadius - InnerRadius);
+			DistPct = 1.f - FMath::Clamp(DistPct, 0.f, 1.f);
+			return DistPct;
+		}
+
+		// 内外半径相等时退化成硬边界，和引擎行为一致。
+		return ((Epicenter - CamLoc).SizeSquared() < FMath::Square(InnerRadius)) ? 1.f : 0.f;
+	}
+
 	static float DistPointToSegment2D(const FVector& Point, const FVector& SegA, const FVector& SegB)
 	{
 		const FVector P(Point.X, Point.Y, 0.f);
@@ -97,20 +120,52 @@ void UCS_NatureSpikeNotifyState::NotifyBegin(
 
 	// 震动只在破土瞬间放一次，不跟 Tick —— 一排地刺是连续破土，
 	// 每帧都震会变成持续抖屏。
-	if (SpikeCameraShake && World->GetNetMode() != NM_DedicatedServer)
-	{
-		const float Inner = MaxLength * FMath::Max(CameraShakeInnerRadiusScale, 0.f);
-		const float Outer = MaxLength * FMath::Max(CameraShakeOuterRadiusScale, 0.f);
+	PlaySpikeCameraShake(World, State.Origin);
+}
 
-		// 以地刺起点为震源，越靠近敌人脚下越强，路径末端衰减。
-		UGameplayStatics::PlayWorldCameraShake(
-			World,
-			SpikeCameraShake,
-			State.Origin,
-			Inner,
-			FMath::Max(Outer, Inner),
-			FMath::Max(CameraShakeScale, 0.f),
-			false);
+void UCS_NatureSpikeNotifyState::PlaySpikeCameraShake(UWorld* World, const FVector& Epicenter) const
+{
+	if (!SpikeCameraShake || !World || World->GetNetMode() == NM_DedicatedServer)
+	{
+		return;
+	}
+
+	// 以地刺起点为震源，越靠近敌人脚下越强，路径末端衰减。
+	const float Inner = MaxLength * FMath::Max(CameraShakeInnerRadiusScale, 0.f);
+	const float Outer = FMath::Max(MaxLength * FMath::Max(CameraShakeOuterRadiusScale, 0.f), Inner);
+	const float BaseScale = FMath::Max(CameraShakeScale, 0.f);
+
+	if (BaseScale <= 0.f)
+	{
+		return;
+	}
+
+	for (FConstPlayerControllerIterator It = World->GetPlayerControllerIterator(); It; ++It)
+	{
+		APlayerController* PC = It->Get();
+		if (!PC || !PC->PlayerCameraManager || !PC->IsLocalController())
+		{
+			continue;
+		}
+
+		const float DistScale = NatureSpikeNotify::CalcRadialShakeScale(
+			PC->PlayerCameraManager->GetCameraLocation(), Epicenter, Inner, Outer);
+		const float FinalScale = DistScale * BaseScale;
+		if (FinalScale <= KINDA_SMALL_NUMBER)
+		{
+			// 圈外的人不该收到一个 0 强度的震动实例（白占一个槽位）。
+			continue;
+		}
+
+		FAddCameraShakeParams Params;
+		Params.Scale = FinalScale;
+		if (CameraShakeDuration > 0.f)
+		{
+			// 只有这里能传时长覆盖；PlayWorldCameraShake 没有这个参数。
+			Params.DurationOverride = CameraShakeDuration;
+		}
+
+		PC->PlayerCameraManager->StartCameraShake(SpikeCameraShake, Params);
 	}
 }
 

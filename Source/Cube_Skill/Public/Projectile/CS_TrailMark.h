@@ -59,8 +59,15 @@ public:
 	/** 设置视觉特效 */
 	void SetTrailFX(UNiagaraSystem* InFX, float InScale);
 
-	/** 设置"被触发后"使用的特效（默认 NS_Absorption_Purple） */
-	void SetTriggeredFX(UNiagaraSystem* InFX) { TriggeredFX = InFX; }
+	/**
+	 * 设置"被触发后"使用的特效（不设置则被触发时不生成额外特效）
+	 * @param InScale 该特效的缩放；轨迹点很密时调小可以避免过曝
+	 */
+	void SetTriggeredFX(UNiagaraSystem* InFX, float InScale = 1.f)
+	{
+		TriggeredFX = InFX;
+		TriggeredFXScale = FMath::Max(InScale, 0.01f);
+	}
 
 protected:
 	virtual void BeginPlay() override;
@@ -96,12 +103,20 @@ protected:
 	/** 特效缩放 */
 	float PendingFXScale = 1.f;
 
-	/** 被触发后使用的特效（为空时按路径兜底加载 NS_Absorption_Purple） */
+	/**
+	 * 被触发后使用的特效（可为空）
+	 *
+	 * 为空时【不生成任何额外特效】，只保留纯逻辑（整条轨迹导电僵直），
+	 * 视觉由状态系统按数据资产的 Mark FX 表现。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Trail")
 	TObjectPtr<UNiagaraSystem> TriggeredFX;
 
-	/** 取得触发后特效：优先用蓝图配置，否则加载默认紫色特效 */
-	UNiagaraSystem* LoadPurpleFX() const;
+	/** 取得触发后特效：只返回配置值，不做任何硬编码兜底 */
+	UNiagaraSystem* LoadTriggeredFX() const;
+
+	/** 触发后特效的缩放（由 SetTriggeredFX 传入） */
+	float TriggeredFXScale = 1.f;
 
 	/**
 	 * @deprecated 触发不改寿命后本字段不再参与逻辑，保留以兼容旧蓝图。

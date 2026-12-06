@@ -2,10 +2,12 @@
 
 #include "Camera/CS_LightningMeleePulseCameraShake.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/CS_ScreenEffectComponent.h"
 #include "Components/SceneComponent.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
 #include "Engine/World.h"
+#include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "NiagaraComponent.h"
@@ -178,6 +180,10 @@ void ACS_LightningMeleePulseActor::DamagePlayersInRadius(float CurrentRadius)
 		{
 			Other->TakeDamage(Damage, FDamageEvent(), GetInstigatorController(), GetOwner() ? GetOwner() : this);
 		}
+
+		// 被电脉冲打到：镜头前起电弧，命中一次刷新时长。
+		// 循环已经筛成 IsPlayerVictim，两条伤害分支都要有画面反馈，所以放在 if/else 之外。
+		UCS_ScreenEffectComponent::AddExposureTo(Other, CSTag::CSStatus::Lightning);
 	}
 }
 
