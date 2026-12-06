@@ -254,7 +254,36 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Spawn")
 	void ReviveEnemy(const FVector& NewLocation, const FRotator& NewRotation);
 
+	// ---------- 战斗激活 ----------
+
+	/**
+	 * 让敌人进入"已就位但不会动"的待命状态
+	 *
+	 * 用途：BOSS 一开始就摆在房间里看得见，但要等玩家进存档点才开始行动。
+	 * 做法是把行为树彻底停掉（不是简单设个 bool 标记），
+	 * 这样待命期间没有任何 AI 开销。
+	 *
+	 * 注意：必须在 AI 控制器 possession 完成之后调用，否则拿不到 BrainComponent。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Spawn|Combat")
+	void EnterDormantState();
+
+	/** 解除待命，让 AI 开始行动 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Spawn|Combat")
+	void ActivateCombat();
+
+	/** 是否处于待命（未激活战斗）状态 */
+	UFUNCTION(BlueprintPure, Category = "CS|Spawn|Combat")
+	bool IsDormant() const { return bIsDormant; }
+
+	/** 是不是这一类里的"独一份"（按关卡初始快照判断），BOSS 为 true */
+	UFUNCTION(BlueprintPure, Category = "CS|Spawn|Combat")
+	bool IsUniqueInLevel() const;
+
 private:
+
+	/** 是否处于待命状态（行为树已停） */
+	bool bIsDormant = false;
 
 	/** 击飞起点的世界 Z 高度，用于计算抬升量 */
 	float KnockbackStartHeight = 0.f;

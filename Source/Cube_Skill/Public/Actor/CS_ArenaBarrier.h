@@ -7,6 +7,8 @@
 #include "CS_ArenaBarrier.generated.h"
 
 class UBoxComponent;
+class UAudioComponent;
+class USoundBase;
 class ACS_EnemyCharacter;
 
 /**
@@ -40,6 +42,16 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier")
 	void LowerBarrier();
 
+	/**
+	 * 玩家死亡复活时把墙复位（只落墙，不碰音乐）
+	 *
+	 * 和 LowerBarrier 的区别：LowerBarrier 表示"这一场打完了"，
+	 * 会连 BOSS 音乐一起停掉；复活只是让玩家回到门外重新走进来，
+	 * 战斗还在继续，音乐必须延续，所以单独开一个入口。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier")
+	void ResetBarrierForRespawn();
+
 	/** 墙是否升起中 */
 	UFUNCTION(BlueprintPure, Category = "CS|ArenaBarrier")
 	bool IsBarrierUp() const { return bBarrierUp; }
@@ -69,10 +81,6 @@ protected:
 	/** 判断某个位置是否在空气墙的"房间内侧" */
 	bool IsInsideRoom(const FVector& WorldLocation) const;
 
-	/** Boss 死亡 -> 解除 */
-	UFUNCTION()
-	void HandleBossDeath(AActor* DamageCauser);
-
 	/** 按当前状态开关碰撞 */
 	void RefreshBarrier();
 
@@ -86,11 +94,30 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ArenaBarrier")
 	TObjectPtr<UBoxComponent> BarrierWall;
 
+	/** BOSS 音乐组件（常驻播放，靠音量切换） */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ArenaBarrier|Music")
+	TObjectPtr<class UAudioComponent> BossMusicComp;
+
+	/** 环境音乐组件 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|ArenaBarrier|Music")
+	TObjectPtr<class UAudioComponent> ExplorationMusicComp;
+
 	// ---------- 配置 ----------
 
 	/** 触发区半尺寸（cm）：建议盖住整个门口内侧 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
 	FVector TriggerExtent = FVector(200.f, 200.f, 150.f);
+
+	/**
+	 * 这道墙守的是哪些 Boss
+	 *
+	 * 一关有多个 Boss 房时，每个房间的空气墙只填本房间的 Boss：
+	 *   · 关卡开始时这些 Boss 进入待命（站着不动）
+	 *   · 它们全部被击杀后，墙自动解除
+	 * 留空则这道墙不关联任何 Boss（不会自动解除）。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToManage;
 
 	/** 空气墙半尺寸（cm）：厚度写小一点，宽度/高度对齐门洞 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
@@ -99,10 +126,6 @@ protected:
 	/** 空气墙相对本 Actor 的偏移：默认放在触发区后方（-X） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
 	FVector BarrierOffset = FVector(-200.f, 0.f, 0.f);
-
-	/** 本场的 Boss：它死了就解除阻挡。留空则只能手动 LowerBarrier 解除 */
-	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
-	TObjectPtr<ACS_EnemyCharacter> BossActor;
 
 	/**
 	 * 是否与同关卡的其他空气墙联动
@@ -133,17 +156,45 @@ private:
 	/** Boss 是否已被击败 */
 	bool bBossDefeated = false;
 
-	/**
-	 * BOSS 的类（运行时确定，用于查询击杀记录）
-	 *
-	 * 不直接用 BossActor 指针判断：敌人会在玩家死亡时被销毁重建，
-	 * 指针会失效。存类名后就能一直查"这个类被打死过没有"。
-	 */
-	UPROPERTY()
-	TSubclassOf<ACS_EnemyCharacter> BossClassCache;
+	// ---------- BOSS 战斗音乐 ----------
 
-	/** 从场景推断本关的 BOSS 类（拖入的 BossActor > 独一份规则） */
-	void EnsureBossClassFromScene();
+	/**
+	 * BOSS 战音乐（进房时淡入）
+	 *
+	 * 用两个 AudioComponent 交叉淡入淡出，而不是直接 Play/Stop：
+	 * 魂类的做法是音乐"一直在播，只改音量"，这样切换不会有接缝。
+	 * 这里两个组件常驻，靠 FadeIn/FadeOut 控制听到哪一层。
+	 */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music")
+	TObjectPtr<class USoundBase> BossMusic;
+
+	/** 探索/环境音乐（BOSS 死后恢复播放） */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music")
+	TObjectPtr<class USoundBase> ExplorationMusic;
+
+	/** 淡入时长（秒） */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music", meta = (ClampMin = "0.0", Units = "s"))
+	float MusicFadeInTime = 1.5f;
+
+	/** 淡出时长（秒） */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music", meta = (ClampMin = "0.0", Units = "s"))
+	float MusicFadeOutTime = 2.0f;
+
+	/** BOSS 音乐音量 */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float BossMusicVolume = 1.0f;
+
+	/** 环境音乐音量 */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music", meta = (ClampMin = "0.0", ClampMax = "1.0"))
+	float ExplorationMusicVolume = 1.0f;
+
+	/** 进入 BOSS 战时切到战斗音乐 */
+	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier|Music")
+	void PlayBossMusic();
+
+	/** BOSS 结束后淡出战斗音乐、淡入环境音乐 */
+	UFUNCTION(BlueprintCallable, Category = "CS|ArenaBarrier|Music")
+	void StopBossMusic();
 
 	// ApplyToAllBarriers 需要直接读写同类的其他实例，
 	// 这里把两个状态与刷新函数对同类内部可见（C++ 的同类访问权限天然允许，

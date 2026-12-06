@@ -8,6 +8,8 @@
 
 class UBoxComponent;
 class UStaticMeshComponent;
+class UNiagaraSystem;
+class UNiagaraComponent;
 class ACS_EnemyCharacter;
 
 /**
@@ -48,8 +50,23 @@ protected:
 		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep,
 		const FHitResult& SweepResult);
 
+	/** 玩家离开 */
+	UFUNCTION()
+	void HandleEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex);
+
+	/** 玩家在范围内按下 F */
+	UFUNCTION()
+	void HandleHealInput();
+
+	/** 显示/隐藏交互提示 */
+	void ShowPrompt(bool bShow);
+
 	/** 切换激活后的外观 */
 	void ApplyActivatedVisuals();
+
+	/** 把场景里所有待命状态的敌人的战斗放开（玩家进过存档点后调用） */
+	void ActivateAllDormantBosses();
 
 	// ---------- 组件 ----------
 
@@ -76,6 +93,16 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
 	TObjectPtr<ACS_EnemyCharacter> BossActor;
 
+	/**
+	 * 玩家进这个存档点时，要放开战斗的 Boss 列表
+	 *
+	 * 一关可以有多个 Boss 房：每个房间放一个 Boss 存档点，
+	 * 各自只填自己房间里的 Boss，这样走哪个存档点就只激活哪个 Boss。
+	 * 留空表示不激活任何 Boss（它们会一直待命）。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
+	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToActivate;
+
 	/** 是否每次进入都重新存档（false = 只存第一次，适合 Boss 房） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint")
 	bool bResaveEveryEntry = false;
@@ -88,7 +115,48 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|FX")
 	FLinearColor ActiveColor = FLinearColor(0.2f, 1.f, 0.6f, 1.f);
 
+	/** 可选特效（玩家在范围内时循环播放） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|FX")
+	TObjectPtr<UNiagaraSystem> CheckpointFX;
+
+	/** 特效缩放 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|FX", meta = (ClampMin = "0.01"))
+	float CheckpointFXScale = 1.f;
+
+	// ---------- 交互回血 ----------
+
+	/** 是否启用在检查点按 F 回满血 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|Interact")
+	bool bEnableHealOnInteract = true;
+
+	/** 交互提示文字 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|Interact")
+	FText PromptText = FText::FromString(TEXT("按 F 恢复生命"));
+
+	/**
+	 * 交互提示控件类
+	 *
+	 * 留空则用内置的纯 C++ 样式（屏幕底部居中）。
+	 * 想自己调位置/样式就在 UMG Designer 里做个 WBP，在这里指定它。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|Interact")
+	TSubclassOf<UUserWidget> PromptWidgetClass;
+
 private:
 	/** 是否已激活 */
 	bool bActivated = false;
+
+	/** 特效组件 */
+	UPROPERTY()
+	TObjectPtr<class UNiagaraComponent> CheckpointFXComp;
+
+	/** 当前站在范围内的玩家 */
+	TWeakObjectPtr<APawn> OverlappingPawn;
+
+	/** 交互提示控件 */
+	UPROPERTY()
+	TObjectPtr<class UUserWidget> PromptWidget;
+
+	/** F 键在 InputComponent::KeyBindings 里的下标（INDEX_NONE = 未绑定） */
+	int32 HealInputHandle = INDEX_NONE;
 };

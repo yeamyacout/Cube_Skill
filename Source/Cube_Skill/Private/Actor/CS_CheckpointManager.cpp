@@ -517,6 +517,11 @@ void ACS_CheckpointManager::ExecuteRespawn()
 	ResetEnemies();
 
 	// 4. 通知场景里的空气墙落下：玩家回到门外后要重新走进来才会再次升起
+	//
+	// 注意这里必须调 ResetBarrierForRespawn 而不是 LowerBarrier：
+	// LowerBarrier 会顺带 StopBossMusic()，而玩家复活后马上要重新进房再打一次，
+	// 中途把 BOSS 音乐掐掉再重开非常突兀（表现为"我死了就没声音了"）。
+	// 复活只需要墙落下，音乐应当延续。
 	{
 		TArray<AActor*> Barriers;
 		UGameplayStatics::GetAllActorsOfClass(GetWorld(), ACS_ArenaBarrier::StaticClass(), Barriers);
@@ -524,7 +529,7 @@ void ACS_CheckpointManager::ExecuteRespawn()
 		{
 			if (ACS_ArenaBarrier* ArenaBarrier = Cast<ACS_ArenaBarrier>(Barrier))
 			{
-				ArenaBarrier->LowerBarrier();
+				ArenaBarrier->ResetBarrierForRespawn();
 			}
 		}
 	}

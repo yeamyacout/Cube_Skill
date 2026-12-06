@@ -16,6 +16,11 @@
 #include "NiagaraSystem.h"
 #include "Player/CS_GameInstance.h"
 #include "Player/CS_PlayerController.h"
+#include "UI/CS_InteractPromptWidget.h"
+#include "Blueprint/WidgetBlueprintLibrary.h"
+#include "Components/InputComponent.h"
+#include "GameFramework/PlayerController.h"
+#include "InputCoreTypes.h"
 #include "UObject/ConstructorHelpers.h"
 
 ACS_Checkpoint::ACS_Checkpoint()
@@ -54,6 +59,7 @@ void ACS_Checkpoint::BeginPlay()
 	{
 		TriggerBox->SetBoxExtent(TriggerExtent, false);
 		TriggerBox->OnComponentBeginOverlap.AddDynamic(this, &ACS_Checkpoint::HandleBeginOverlap);
+		TriggerBox->OnComponentEndOverlap.AddDynamic(this, &ACS_Checkpoint::HandleEndOverlap);
 	}
 
 	// 未激活配色
@@ -65,14 +71,19 @@ void ACS_Checkpoint::BeginPlay()
 		}
 	}
 
-	// 特效
-	if (CheckpointFX)
+	// 特效：先建好但不激活，玩家走进范围内才循环播放
+	if (CheckpointFX && IsValid(IndicatorMesh))
 	{
 		CheckpointFXComp = UNiagaraFunctionLibrary::SpawnSystemAttached(
 			CheckpointFX, IndicatorMesh, NAME_None,
 			FVector::ZeroVector, FRotator::ZeroRotator,
 			EAttachLocation::KeepRelativeOffset,
 			/*bAutoDestroy=*/false, /*bAutoActivate=*/false);
+
+		if (CheckpointFXComp)
+		{
+			CheckpointFXComp->SetWorldScale3D(FVector(CheckpointFXScale));
+		}
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[读档点] %s 就绪，位置 %s，触发范围 %s"),
@@ -89,13 +100,136 @@ void ACS_Checkpoint::HandleBeginOverlap(UPrimitiveComponent* OverlappedComponent
 		return;
 	}
 
-	// 已经存过且不需要重复存，直接返回
+	// 玩家进入：播特效 + 显示提示 + 允许按 F 回血
+	OverlappingPawn = Pawn;
+
+	if (CheckpointFXComp)
+	{
+		CheckpointFXComp->ReinitializeSystem();
+		CheckpointFXComp->Activate(true);
+	}
+
+	ShowPrompt(true);
+
+	// 已经存过且不需要重复存，直接返回（但仍然允许回血）
 	if (bActivated && !bResaveEveryEntry)
 	{
 		return;
 	}
 
 	ActivateFromPlayer(Pawn);
+}
+
+
+void ACS_Checkpoint::HandleEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+	UPrimitiveComponent* OtherComp, int32 OtherBodyIndex)
+{
+	APawn* Pawn = Cast<APawn>(OtherActor);
+	if (!Pawn || !Pawn->IsPlayerControlled())
+	{
+		return;
+	}
+
+	// 玩家离开：停特效、收起提示
+	OverlappingPawn = nullptr;
+
+	if (CheckpointFXComp)
+	{
+		CheckpointFXComp->Deactivate();
+	}
+
+	ShowPrompt(false);
+}
+
+
+void ACS_Checkpoint::ShowPrompt(bool bShow)
+{
+	if (!bShow)
+	{
+		if (PromptWidget)
+		{
+			PromptWidget->RemoveFromParent();
+			PromptWidget = nullptr;
+		}
+
+		if (HealInputHandle != INDEX_NONE)
+		{
+			if (APlayerController* PC = GetWorld() ? GetWorld()->GetFirstPlayerController() : nullptr)
+			{
+				if (UInputComponent* IC = PC->InputComponent)
+				{
+					if (IC->KeyBindings.IsValidIndex(HealInputHandle))
+					{
+						IC->KeyBindings.RemoveAt(HealInputHandle);
+					}
+				}
+			}
+			HealInputHandle = INDEX_NONE;
+		}
+		return;
+	}
+
+	if (!bEnableHealOnInteract)
+	{
+		return;
+	}
+
+	// 显示提示控件
+	if (!PromptWidget && IsValid(OverlappingPawn.Get()))
+	{
+		if (APlayerController* PC = Cast<APlayerController>(OverlappingPawn->GetController()))
+		{
+			// 优先用检查点上指定的控件类（在 UMG Designer 里做的 WBP），
+			// 没指定才退回内置的纯 C++ 样式。
+			UClass* WidgetClass = PromptWidgetClass
+				? PromptWidgetClass.Get()
+				: UCS_InteractPromptWidget::StaticClass();
+
+			PromptWidget = CreateWidget<UUserWidget>(PC, WidgetClass);
+
+			// 是我们自己的提示控件就顺便把文案填进去；
+			// 用户自定义的 WBP 一般不继承本类，文案由它自己写死。
+			if (UCS_InteractPromptWidget* CSWidget = Cast<UCS_InteractPromptWidget>(PromptWidget))
+			{
+				CSWidget->SetPromptText(PromptText);
+			}
+
+			if (PromptWidget)
+			{
+				PromptWidget->AddToViewport(10);
+			}
+
+			if (UInputComponent* IC = PC->InputComponent)
+			{
+				FInputKeyBinding KeyBinding(FInputChord(EKeys::F), IE_Pressed);
+				KeyBinding.KeyDelegate.BindDelegate(this, &ACS_Checkpoint::HandleHealInput);
+
+				HealInputHandle = IC->KeyBindings.Num();
+				IC->KeyBindings.Add(MoveTemp(KeyBinding));
+			}
+		}
+	}
+}
+
+
+void ACS_Checkpoint::HandleHealInput()
+{
+	APawn* Pawn = OverlappingPawn.Get();
+	if (!Pawn)
+	{
+		return;
+	}
+
+	UCS_HealthComponent* Health = Pawn->FindComponentByClass<UCS_HealthComponent>();
+	if (!Health)
+	{
+		return;
+	}
+
+	const float Before = Health->GetHealth();
+	Health->SetHealth(Health->GetMaxHealth());
+
+	UE_LOG(LogTemp, Log, TEXT("[读档点] 玩家在此处回血：%.0f -> %.0f"), Before, Health->GetHealth());
 }
 
 

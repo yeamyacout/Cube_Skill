@@ -48,6 +48,18 @@ protected:
 		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex, bool bFromSweep,
 		const FHitResult& SweepResult);
 
+	/** 玩家离开触发区 */
+	UFUNCTION()
+	void HandleEndOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,
+		UPrimitiveComponent* OtherComp, int32 OtherBodyIndex);
+
+	/** 玩家在范围内按下 F */
+	UFUNCTION()
+	void HandleHealInput();
+
+	/** 显示/隐藏交互提示 */
+	void ShowPrompt(bool bShow);
+
 	/** 切换激活后的视觉表现 */
 	void ApplyActivatedVisuals();
 
@@ -91,6 +103,30 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Checkpoint")
 	bool bResaveEveryEntry = false;
 
+	// ---------- 交互回血 ----------
+
+	/** 是否启用在检查点按 F 回满血 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Checkpoint|Interact")
+	bool bEnableHealOnInteract = true;
+
+	/** 交互提示文字 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Checkpoint|Interact")
+	FText PromptText = FText::FromString(TEXT("按 F 恢复生命"));
+
+	/**
+	 * 交互提示控件类
+	 *
+	 * 留空则用内置的纯 C++ 样式（屏幕底部居中）。
+	 * 想自己调位置/样式就在 UMG Designer 里做个 WBP（父类选 UserWidget 或
+	 * CS_InteractPromptWidget），在这里指定它 —— 布局完全由那个蓝图决定。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Checkpoint|Interact")
+	TSubclassOf<UUserWidget> PromptWidgetClass;
+
+	/** 特效缩放（不影响圆环，只缩放 Niagara） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Checkpoint|FX", meta = (ClampMin = "0.01"))
+	float CheckpointFXScale = 1.f;
+
 	/**
 	 * 这个读档点要复活的敌人
 	 *
@@ -105,4 +141,14 @@ protected:
 private:
 	/** 是否已激活过 */
 	bool bActivated = false;
+
+	/** 当前站在范围内的玩家（离开时用来卸载提示） */
+	TWeakObjectPtr<APawn> OverlappingPawn;
+
+	/** 交互提示控件（范围内才有） */
+	UPROPERTY()
+	TObjectPtr<class UUserWidget> PromptWidget;
+
+	/** F 键在 InputComponent::KeyBindings 里的下标（INDEX_NONE = 未绑定） */
+	int32 HealInputHandle = INDEX_NONE;
 };

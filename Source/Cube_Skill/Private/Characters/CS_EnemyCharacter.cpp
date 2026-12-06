@@ -6,6 +6,9 @@
 #include "AIController.h"
 #include "Animation/AnimInstance.h"
 #include "BrainComponent.h"
+#include "BehaviorTree/BehaviorTreeComponent.h"
+#include "Player/CS_GameInstance.h"
+#include "TimerManager.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
@@ -575,4 +578,104 @@ void ACS_EnemyCharacter::ReviveEnemy(const FVector& NewLocation, const FRotator&
 			IsHidden() ? TEXT("是") : TEXT("否"),
 			CanBeDamaged() ? TEXT("是") : TEXT("否"));
 	}
+}
+
+// ==================== 战斗激活 ====================
+
+bool ACS_EnemyCharacter::IsUniqueInLevel() const
+{
+	// 用关卡初始快照统计同类数量：只有一个的是 BOSS。
+	// 和 CS_CheckpointManager 里判断永久击杀用的是同一套规则。
+	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->HasLevelEnemyInitStates())
+		{
+			int32 Count = 0;
+			for (const FCSLevelEnemyInitState& Init : GI->GetLevelEnemyInitStates())
+			{
+				if (Init.EnemyClass && Init.EnemyClass.Get() == GetClass())
+				{
+					Count++;
+				}
+			}
+			return Count == 1;
+		}
+	}
+
+	return false;
+}
+
+
+void ACS_EnemyCharacter::EnterDormantState()
+{
+	if (bIsDormant)
+	{
+		return;
+	}
+
+	AAIController* AI = Cast<AAIController>(GetController());
+	if (!AI)
+	{
+		// AI 控制器还没 possession 上来，等下一帧再试
+		if (UWorld* World = GetWorld())
+		{
+			TWeakObjectPtr<ACS_EnemyCharacter> WeakThis(this);
+			World->GetTimerManager().SetTimerForNextTick([WeakThis]()
+			{
+				if (WeakThis.IsValid())
+				{
+					WeakThis->EnterDormantState();
+				}
+			});
+		}
+		return;
+	}
+
+	bIsDormant = true;
+
+	// 停掉行为树。用 UBehaviorTreeComponent::StopTree 而不是 UBrainComponent::StopLogic：
+	// StopLogic 在基类里是空实现，社区大量反馈"调了没效果"，
+	// 只有 BehaviorTreeComponent 上的 StopTree 才真正停。
+	if (UBehaviorTreeComponent* BTComp = Cast<UBehaviorTreeComponent>(AI->GetBrainComponent()))
+	{
+		BTComp->StopTree(EBTStopMode::Forced);
+	}
+
+	// 清掉残留的移动意图，避免待命期间因为上一帧的 MoveTo 滑出去
+	AI->StopMovement();
+	if (UCharacterMovementComponent* Move = GetCharacterMovement())
+	{
+		Move->StopMovementImmediately();
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[敌人] %s 进入待命（AI 已暂停，等待玩家进入存档点）"), *GetName());
+}
+
+
+void ACS_EnemyCharacter::ActivateCombat()
+{
+	if (!bIsDormant)
+	{
+		return;
+	}
+
+	bIsDormant = false;
+
+	AAIController* AI = Cast<AAIController>(GetController());
+	if (!AI)
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[敌人] %s 激活失败：没有 AI 控制器"), *GetName());
+		return;
+	}
+
+	// 重新跑起来。StopTree 之后要显式 StartTree，否则 AI 一直保持停住状态。
+	if (UBehaviorTreeComponent* BTComp = Cast<UBehaviorTreeComponent>(AI->GetBrainComponent()))
+	{
+		if (!BTComp->IsRunning())
+		{
+			BTComp->StartTree(*BTComp->GetCurrentTree());
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[敌人] %s 已激活，开始战斗"), *GetName());
 }
