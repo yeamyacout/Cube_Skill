@@ -2,6 +2,8 @@
 
 
 #include "Projectile/CS_FireCubeProjectile.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
 
 #include "Characters/CS_EnemyCharacter.h"
 #include "Characters/CS_PlayerCharacter.h"
@@ -324,12 +326,27 @@ void ACS_FireCubeProjectile::HandleStateChanged()
 	{
 		StopRecallHideCheck();
 		StopSpray();
+
+		// 兜底：万一 Returning 阶段没停掉，这里再收一次
+		StopLoopSound();
+
+		// 回收音：喷火循环音到这里才收尾，补一声"收回"听感才完整
+		if (RecallSound)
+		{
+			UGameplayStatics::PlaySound2D(this, RecallSound, RecallSoundVolume);
+		}
+
 		return;
 	}
 
 	if (State == ECSProjectileState::Returning)
 	{
 		StartRecallHideCheck();
+
+		// 回收途中继续喷火，所以循环音要跟着回来。
+		// 需求：发射出去到回收到手，全程都要有喷火声。
+		// 之前只在发射时启动，飞到尽头进回收就静音了，中间那段是空的。
+		StartLoopSound();
 
 		// bSprayWhileReturning 关闭时，才在进入 Returning 的瞬间停火
 		if (!bSprayWhileReturning)

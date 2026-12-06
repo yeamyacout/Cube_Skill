@@ -268,6 +268,22 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UNiagaraComponent> FlightAuraComponent;
 
+	// ---------- 音效 ----------
+
+	/**
+	 * 瞬移音效
+	 *
+	 * 在玩家真正开始冲刺的那一刻播放（不是在按键时）。
+	 * 用 2D 播放，保证贴身瞬移也听得到。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|LightningCube|Audio")
+	TObjectPtr<class USoundBase> TeleportSound;
+
+	/** 瞬移音效音量 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|LightningCube|Audio",
+		meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float TeleportSoundVolume = 1.f;
+
 private:
 	/** 本次发射是否已经冲刺过（每颗方块只允许冲刺一次） */
 	bool bTeleportUsed = false;

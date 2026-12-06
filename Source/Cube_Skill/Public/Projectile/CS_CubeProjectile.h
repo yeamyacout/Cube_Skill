@@ -131,6 +131,9 @@ public:
 protected:
 	virtual void BeginPlay() override;
 
+	/** 销毁时停掉飞行循环音，避免残留在音频设备里 */
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
 	/** 物理碰撞回调（兜底，主检测用 Overlap） */
 	UFUNCTION()
 	void OnProjectileHit(UPrimitiveComponent* HitComp, AActor* OtherActor, UPrimitiveComponent* OtherComp,
@@ -179,6 +182,71 @@ protected:
 	 * （灼烧 DoT、溅射伤害、减速等）。
 	 */
 	virtual void OnEnemyHitEffect(ACS_EnemyCharacter* Enemy) {}
+
+	// ---------- 音效 ----------
+
+	/**
+	 * 发射音效（所有方块通用）
+	 *
+	 * 在投射物出生时播一次。用 2D 播放，保证无论离得多近都听得到。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Projectile|Audio")
+	TObjectPtr<class USoundBase> LaunchSound;
+
+	/**
+	 * 命中音效
+	 *
+	 * 击中敌人或场景时播放。每个方块类可以配不同音效
+	 * （火焰是爆燃声、雷电是电击声、自然是木/土声）。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Projectile|Audio")
+	TObjectPtr<class USoundBase> ImpactSound;
+
+	/**
+	 * 飞行期间的循环音效
+	 *
+	 * 火焰（喷火声）和自然（呼啸声）用。
+	 * 用 AudioComponent 常驻播放，在停止飞行时手动停，而不是每次 Play 一个实例——
+	 * 那样飞得久了会叠出几十个实例互相干扰。
+	 *
+	 * 留空表示这个方块没有飞行音效。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Projectile|Audio")
+	TObjectPtr<class USoundBase> LoopSound;
+
+	/** 循环音效音量 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Projectile|Audio",
+		meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float LoopSoundVolume = 1.f;
+
+	/** 命中音效音量 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Projectile|Audio",
+		meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float ImpactSoundVolume = 1.f;
+
+	/** 开始播放飞行循环音（发射时调用） */
+	void StartLoopSound();
+
+	/** 停止飞行循环音（落地/回收/销毁时调用） */
+	void StopLoopSound();
+
+	/** 播发射音效 */
+	void PlayLaunchSound();
+
+	/** 播命中音效（位置用当前投射物位置） */
+	void PlayImpactSound();
+
+	/** 飞行循环音组件 */
+	UPROPERTY()
+	TObjectPtr<class UAudioComponent> LoopSoundComp;
+
+	/**
+	 * 这次投掷是否已经播过命中音
+	 *
+	 * 雷电方块一次投掷可能扫到多个敌人，每个都会走 OnEnemyHitEffect，
+	 * 没有这个标记就会叠放好几声，听起来是爆音。
+	 */
+	bool bImpactSoundPlayed = false;
 
 public:
 	/** 是否支持瞬移（雷电方块返回 true，供 F 键判断） */

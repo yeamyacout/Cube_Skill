@@ -3,6 +3,8 @@
 
 #include "Projectile/CS_LightningCubeProjectile.h"
 
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -166,6 +168,13 @@ void ACS_LightningCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 	// 基类已完成范围扫描，这里只需处理「被扫到的这一个敌人」
 	ApplyElementalDamage(MakeElementHit(Enemy, LightningDamage, CSElementTags::Lightning()));
 	SpawnEnemyHitEffects(Enemy);
+
+	// 命中音：
+	// 雷电方块不靠物理 OnProjectileHit，而是自己扫描范围内的敌人，
+	// 所以基类里那条 PlayImpactSound 永远不会走到。
+	// 在这里补一次——PlayImpactSound 内部已经有 bImpactSoundPlayed 去重，
+	// 这里不要再手动设标记，否则会把它自己挡在门外（踩过这个坑）。
+	PlayImpactSound();
 
 	// 雷 + 自然 = 导电僵直：由属性组件的反应表处理，这里不再单独判断标记
 }
@@ -466,6 +475,9 @@ void ACS_LightningCubeProjectile::SpawnEnemyHitEffects(ACS_EnemyCharacter* Enemy
 
 bool ACS_LightningCubeProjectile::ExecuteTeleport()
 {
+	UE_LOG(LogTemp, Warning, TEXT("[瞬移诊断] ExecuteTeleport 被调用：%s（已用过=%d）"),
+		*GetName(), bTeleportUsed ? 1 : 0);
+
 	if (bTeleportUsed)
 	{
 		return false;
@@ -480,6 +492,9 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 
 	bTeleportUsed = true;
 
+	// 音效放到真正位移之后再播，见函数末尾。
+	// 之前放在这里，只要走进本函数就响，即使后面因为撞墙/距离太近
+	// 导致玩家实际没动，也会误响一声。
 	// ---------- 1. 锁定方块当前位置作为冲刺目标 ----------
 	// 冲刺开始后即使方块继续飞，目标也不再变化
 	const FVector FromLocation = OwnerChar->GetActorLocation();
@@ -632,6 +647,17 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 		if (UCharacterMovementComponent* MoveComp = OwnerChar->GetCharacterMovement())
 		{
 			MoveComp->StopMovementImmediately();
+		}
+
+		// 瞬移音效放在真正位移之后：
+		// 只有玩家确实被传送了才响。
+		// 之前放在函数开头（bTeleportUsed 之后），走进函数就响，
+		// 距离太近/被墙挡住时玩家其实没动，却会莫名响一声。
+		if (TeleportSound)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[瞬移诊断] 播放瞬移音：%s（位移 %.0fcm）"),
+				*TeleportSound->GetName(), ActualDistance);
+			UGameplayStatics::PlaySound2D(this, TeleportSound, TeleportSoundVolume);
 		}
 	}
 

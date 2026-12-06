@@ -50,6 +50,9 @@ protected:
 	/** 命中敌人时挂上自然属性（毒 / 减速是其载荷） */
 	virtual void OnEnemyHitEffect(ACS_EnemyCharacter* Enemy) override;
 
+	/** 状态变化：回收/被阻挡时停掉飞行循环音 */
+	UFUNCTION()
+	void HandleStateChanged();
 	/**
 	 * 攻击判定形态：方块【左右两个面】各一个球
 	 *

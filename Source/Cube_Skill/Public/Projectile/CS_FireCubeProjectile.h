@@ -58,8 +58,7 @@ public:
 	UPROPERTY(BlueprintAssignable, Category = "CS|FireCube")
 	FCSOnEmberAttached OnEmberAttached;
 
-protected:
-	virtual void BeginPlay() override;
+protected:	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	/** 基类状态变化：进入收回时停火 */
@@ -104,6 +103,22 @@ protected:
 
 	/** 停火并销毁两条火舌 */
 	void DestroyFlameTongues();
+
+	// ---------- 回收音效 ----------
+
+	/**
+	 * 方块回到手上时的音效
+	 *
+	 * 只有火焰方块需要：它的喷火循环音要一直响到回收到手，
+	 * 这里补一声"收回"的收尾音，听感上才完整。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|FireCube|Audio")
+	TObjectPtr<class USoundBase> RecallSound;
+
+	/** 回收音效音量 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|FireCube|Audio",
+		meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float RecallSoundVolume = 1.f;
 
 	// ---------- 火舌配置（全部蓝图可调，数值由你调） ----------
 

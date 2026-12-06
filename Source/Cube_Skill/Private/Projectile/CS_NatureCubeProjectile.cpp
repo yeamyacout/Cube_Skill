@@ -105,6 +105,10 @@ void ACS_NatureCubeProjectile::BeginPlay()
 	bTrailStarted = false;
 	bTrailActive = true;
 
+	// 状态回调：回收/被阻挡时停掉飞行循环音。
+	// 自然方块的飞行音效只需要覆盖"正在飞"这段时间。
+	OnStateChanged.AddDynamic(this, &ACS_NatureCubeProjectile::HandleStateChanged);
+
 	// 只有【真的】依赖样条数据接口的特效才必须走整条样条模式。
 	// 原因：这类系统的粒子位置由样条采样决定，而样条只能从"所属 Actor 的
 	// SplineComponent"取到，直接 SpawnSystemAtLocation 会让粒子全部落到世界原点。
@@ -687,10 +691,21 @@ void ACS_NatureCubeProjectile::OnEnemyHitEffect(ACS_EnemyCharacter* Enemy)
 		return;
 	}
 
+	// 自然方块碰到东西就结束飞行音（需求：飞到尽头或碰到物体就停）。
+	// 火焰不同——它的喷火声要一直响到回收到手，所以停的位置不一样。
+	StopLoopSound();
+
 	// 自然命中不直接掉血（伤害来自毒的周期伤害），
 	// 这里只负责挂上自然属性；毒 / 减速是它的载荷。
 	ApplyElementalDamage(MakeElementHit(Enemy, 0.f, CSElementTags::Nature()));
 }
 
-
-
+void ACS_NatureCubeProjectile::HandleStateChanged()
+{
+	// 自然方块的飞行音效只覆盖"正在飞"这段：
+	// 一旦进入回收或撞停，就收掉，不要拖着尾巴。
+	if (State == ECSProjectileState::Recalled || State == ECSProjectileState::Blocked)
+	{
+		StopLoopSound();
+	}
+}

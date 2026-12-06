@@ -2,6 +2,9 @@
 
 
 #include "Projectile/CS_CubeProjectile.h"
+#include "Components/AudioComponent.h"
+#include "Sound/SoundBase.h"
+#include "Kismet/GameplayStatics.h"
 
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CS_ElementComponent.h"
@@ -126,6 +129,10 @@ void ACS_CubeProjectile::BeginPlay()
 
 	// 米 → 厘米
 	MaxTravelDistance = MaxTravelDistanceMeters * 100.f;
+
+	// 音效：发射音 + 飞行循环音（火焰/自然会在蓝图里配 LoopSound）
+	PlayLaunchSound();
+	StartLoopSound();
 
 	// 记录发射时刻，供 MaxFlightTime 判定
 	if (UWorld* World = GetWorld())
@@ -538,6 +545,9 @@ void ACS_CubeProjectile::CheckNearbyEnemies()
 		return;
 	}
 
+	UE_LOG(LogCSCube, Log, TEXT("[扫描] %s 扫到 %d 个敌人（半径=%.0f）"),
+		*GetName(), UniqueEnemies.Num(), EnemyDetectRadius);
+
 	for (ACS_EnemyCharacter* Enemy : UniqueEnemies)
 	{
 		if (!Enemy)
@@ -670,6 +680,9 @@ void ACS_CubeProjectile::ProcessEnemyHit(ACS_EnemyCharacter* Enemy, const FVecto
 	{
 		return;
 	}
+
+	UE_LOG(LogCSCube, Log, TEXT("[敌人命中] %s 命中 %s（物理接触=%d）"),
+		*GetName(), *Enemy->GetName(), bPhysicalContact ? 1 : 0);
 
 	// 推力方向严格投影到水平面，敌人只沿此方向后退
 	LockedPushDirection = FVector(PushDir.X, PushDir.Y, 0.f).GetSafeNormal();
@@ -818,6 +831,11 @@ void ACS_CubeProjectile::OnProjectileHit(UPrimitiveComponent* HitComp, AActor* O
 	{
 		return;
 	}
+
+	// 命中音效。循环音是否停止交给子类：
+	// 火焰方块的喷火声要一直响到回收到手上，
+	// 撞到东西只是进入回收，声音不该断。
+	PlayImpactSound();
 
 	// 撞到拥有者：正常忽略；但若已转物理并弹回来撞到玩家，说明碰撞流程走完，需开始回收。
 	if (bIgnoreOwner && OtherActor == GetOwner())
@@ -1302,4 +1320,104 @@ void ACS_CubeProjectile::ApplyElementalDamage(const FCSElementHitContext& Contex
 
 	// 表现层挂特效用；C++ 不硬依赖具体 Niagara
 	OnElementHit.Broadcast(Context.Target, Context.ElementTag, Context.Damage);
+}
+
+// ==================== 音效 ====================
+
+void ACS_CubeProjectile::PlayLaunchSound()
+{
+	if (!LaunchSound)
+	{
+		return;
+	}
+
+	// 2D 播放：发射音是"玩家自己听到的动作反馈"，
+	// 用 AtLocation 会受距离衰减，贴脸发射反而听不清。
+	UGameplayStatics::PlaySound2D(this, LaunchSound);
+}
+
+
+void ACS_CubeProjectile::PlayImpactSound()
+{
+	if (!ImpactSound)
+	{
+		return;
+	}
+
+	// 一次投掷只响一声：雷电子类会在 OnEnemyHitEffect 里手动调用本函数，
+	// 一次扫描可能命中多个敌人，不去重会叠成爆音。
+	if (bImpactSoundPlayed)
+	{
+		return;
+	}
+	bImpactSoundPlayed = true;
+
+	// 命中音改用 2D 播放：
+	// 之前用 PlaySoundAtLocation，若音效资源自带的衰减半径很小，
+	// 站在敌人旁边也可能完全听不到，排查时很误导。
+	// 这是"打中了"的操作反馈，用 2D 保证一定能听到。
+	UGameplayStatics::PlaySound2D(this, ImpactSound, ImpactSoundVolume);
+}
+
+
+void ACS_CubeProjectile::StartLoopSound()
+{
+	if (!LoopSound || !GetWorld())
+	{
+		return;
+	}
+
+	// 用 NewObject + RegisterComponent 自己建组件，而不是 SpawnSoundAttached。
+	//
+	// SpawnSoundAttached 每次都要现场解析/加载音频资源，
+	// 首次播放会有明显延迟（实测半秒以上），听起来就是"声音比画面晚很多"。
+	// 自己建组件并提前 SetSound，Play() 时资源已经在内存里，延迟几乎为零。
+	if (!LoopSoundComp)
+	{
+		LoopSoundComp = NewObject<UAudioComponent>(this);
+		if (LoopSoundComp)
+		{
+			LoopSoundComp->SetupAttachment(GetRootComponent());
+			LoopSoundComp->RegisterComponent();
+			LoopSoundComp->bAutoActivate = false;
+			LoopSoundComp->bIsUISound = false;
+			LoopSoundComp->bAllowSpatialization = false;
+		}
+	}
+
+	if (LoopSoundComp)
+	{
+		LoopSoundComp->SetSound(LoopSound);
+		LoopSoundComp->SetVolumeMultiplier(LoopSoundVolume);
+		LoopSoundComp->Play();
+
+		UE_LOG(LogCSCube, Log, TEXT("[方块音效] %s 开始循环音：%s"),
+			*GetName(), *LoopSound->GetName());
+	}
+}
+
+
+void ACS_CubeProjectile::StopLoopSound()
+{
+	if (LoopSoundComp)
+	{
+		// Stop 之后必须把 Sound 清掉，否则下一次 SetSound(LoopSound) 会被
+		// 判定为"同一个资源"而跳过，导致声音再也播不出来。
+		LoopSoundComp->Stop();
+		LoopSoundComp->SetSound(nullptr);
+		LoopSoundComp->DestroyComponent();
+		LoopSoundComp = nullptr;
+
+		UE_LOG(LogCSCube, Log, TEXT("[方块音效] %s 停止循环音"), *GetName());
+	}
+}
+
+
+void ACS_CubeProjectile::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// 销毁也走一遍停止：方块可能因为各种原因被直接 Destroy
+	// （飞出范围、超时、关卡切换），不在这里收尾循环音会一直响。
+	StopLoopSound();
+
+	Super::EndPlay(EndPlayReason);
 }
