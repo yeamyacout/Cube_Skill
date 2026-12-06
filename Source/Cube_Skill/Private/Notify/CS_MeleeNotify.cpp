@@ -6,6 +6,7 @@
 #include "Camera/CS_MeleeHitCameraShake.h"
 #include "Camera/PlayerCameraManager.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"

@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -12,6 +13,7 @@
 #include "Misc/PackageName.h"
 #include "Misc/PackagePath.h"
 #include "MoviePlayer.h"
+#include "Sound/SoundBase.h"
 #include "TimerManager.h"
 #include "UI/CS_LoadingScreenWidget.h"
 #include "UObject/UObjectGlobals.h"
@@ -564,4 +566,186 @@ void UCS_GameInstance::TravelToLevelWithFade(const FString& LevelName, float Fad
 	// 永久黑屏（没人负责淡入），这也是主菜单当初不敢用它的原因。
 	// 现在黑屏由加载界面负责，所以这两个时间参数不再生效。
 	TravelToLevel(LevelName);
+}
+
+
+// ============================================================
+//  全局音乐管理
+// ============================================================
+//
+// 合并说明：这一整块来自 main 分支（e37f15d），
+// 合并 cheng 时被整文件覆盖丢掉了，而 CS_ArenaBarrier 仍在调用，
+// 所以必须补回来。
+
+UAudioComponent* UCS_GameInstance::EnsureMusicComponent(
+	TObjectPtr<UAudioComponent>& InOutComp, const TCHAR* CompName, USoundBase* Sound)
+{
+	// 已经有效就直接用
+	if (IsValid(InOutComp) && InOutComp->IsValidLowLevel())
+	{
+		return InOutComp;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return nullptr;
+	}
+
+	// SpawnSound2D 必须传真实 Sound：传 nullptr 会直接返回空指针
+	// （日志里表现为"创建音乐组件失败"）。
+	if (!Sound)
+	{
+		return nullptr;
+	}
+
+	// 关键：创建时音量传 0。
+	//
+	// SpawnSound2D 会立即以传入的音量开始播放。如果这里传 1.0，
+	// 组件就先用满音量响一下，之后我们才 SetVolumeMultiplier(0.4) 拉下来，
+	// 听感就是"第一次进关特别大声，之后重启流程音量反而正常"。
+	// 传 0 让它静默创建，再由调用方设成目标音量后 Play。
+	InOutComp = UGameplayStatics::SpawnSound2D(World, Sound, 0.f, /*VolumeMultiplier=*/0.f, 0.f, nullptr,
+		/*bPersistAcrossLevelTransition=*/true, /*bAutoDestroy=*/false);
+
+	// 创建后可能已经在放，先停掉，等调用方设好音量再 Play，
+	// 保证任何音量变化都发生在"已停止"状态，不会出现中途音量跳变。
+	if (IsValid(InOutComp))
+	{
+		InOutComp->Stop();
+	}
+
+	return InOutComp;
+}
+
+
+void UCS_GameInstance::SetExplorationMusic(USoundBase* Music, float FadeInTime, float Volume)
+{
+	if (!Music)
+	{
+		return;
+	}
+
+	// 记住资源与音量：BOSS 战结束后要按这个恢复
+	CurrentExplorationMusic = Music;
+	ExplorationMusicVolume = Volume;
+
+	// 已经为这首曲子建过组件、而且它正在播 —— 说明这次只是重复登记，
+	// 把音量对齐到期望值就返回，不要重新 Play。
+	// （多个空气墙会在 BeginPlay 里各调一次本函数）
+	if (IsValid(ExplorationMusicComp)
+		&& ExplorationMusicComp->IsPlaying()
+		&& ExplorationMusicComp->Sound == Music)
+	{
+		// 只有在"当前不在 BOSS 战"时才把音量拉回环境音量，
+		// 否则会把 BOSS 战期间的静音状态覆盖掉。
+		if (!IsValid(BossBattleMusicComp) || !BossBattleMusicComp->IsPlaying())
+		{
+			ExplorationMusicComp->SetVolumeMultiplier(Volume);
+		}
+		return;
+	}
+
+	if (UAudioComponent* Comp = EnsureMusicComponent(ExplorationMusicComp, TEXT("ExplorationMusicComp"), Music))
+	{
+		if (Comp->Sound != Music)
+		{
+			Comp->SetSound(Music);
+		}
+
+		// 直接设目标音量后 Play，不用 FadeIn。
+		// 实测 FadeIn 在 SpawnSound2D 出来的组件上会把音量锁死在 0。
+		Comp->SetVolumeMultiplier(Volume);
+		if (!Comp->IsPlaying())
+		{
+			Comp->Play();
+		}
+
+		UE_LOG(LogTemp, Log, TEXT("[音乐] 环境音乐开始：%s（音量 %.2f，正在播放=%s）"),
+			*Music->GetName(), Volume, Comp->IsPlaying() ? TEXT("是") : TEXT("否"));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[音乐] 创建环境音乐组件失败"));
+	}
+}
+
+
+void UCS_GameInstance::PlayBossBattleMusic(USoundBase* Music, float FadeInTime,
+	float FadeOutTime, float Volume)
+{
+	if (!Music)
+	{
+		return;
+	}
+
+	// 环境音乐退场：真正 Stop 掉，不是设音量 0。
+	// 音量设 0 只是让它静音，实例还在跑；之后恢复时再 Play 又会多一个实例，
+	// 多个实例同相播放互相干涉，听感就是"音量变小/发虚"。
+	if (IsValid(ExplorationMusicComp) && ExplorationMusicComp->IsPlaying())
+	{
+		ExplorationMusicComp->Stop();
+		UE_LOG(LogTemp, Log, TEXT("[音乐] 环境音乐已停止"));
+	}
+
+	// 幂等：已经在放同一首 BOSS 音乐就什么都不做。
+	// 玩家复活后重新进房、或多个入口联动都会再调一次本函数，
+	// 每次都 Play 会叠出多个实例，听感就是音量变小/发虚。
+	if (IsValid(BossBattleMusicComp)
+		&& BossBattleMusicComp->IsPlaying()
+		&& BossBattleMusicComp->Sound == Music)
+	{
+		return;
+	}
+
+	if (UAudioComponent* Comp = EnsureMusicComponent(BossBattleMusicComp, TEXT("BossBattleMusicComp"), Music))
+	{
+		if (Comp->Sound != Music)
+		{
+			Comp->SetSound(Music);
+		}
+
+		// 关键：先真正 Stop 再设音量，避免多个播放实例叠在一起。
+		// Play() 每调一次就多一个实例，只把旧实例音量设 0 并没有停止它，
+		// 两个实例同相播放会互相干涉，听感就是"音量变小/发虚"。
+		Comp->Stop();
+		Comp->SetVolumeMultiplier(Volume);
+		Comp->Play();
+
+		UE_LOG(LogTemp, Log, TEXT("[音乐] BOSS 战音乐开始：%s（音量 %.2f，正在播放=%s）"),
+			*Music->GetName(), Volume, Comp->IsPlaying() ? TEXT("是") : TEXT("否"));
+	}
+	else
+	{
+		UE_LOG(LogTemp, Warning, TEXT("[音乐] 创建 BOSS 音乐组件失败"));
+	}
+}
+
+
+void UCS_GameInstance::StopBossBattleMusic(float FadeOutTime, float FadeInTime)
+{
+	// 幂等保护：当前没有 BOSS 音乐在放，说明已经停过了，直接返回。
+	// 多个空气墙会各调一次本函数，重复执行会把环境音乐反复恢复、音量互相踩。
+	const bool bBossWasPlaying = IsValid(BossBattleMusicComp) && BossBattleMusicComp->IsPlaying();
+	if (!bBossWasPlaying)
+	{
+		return;
+	}
+
+	BossBattleMusicComp->Stop();
+
+	// 环境音乐回来
+	if (CurrentExplorationMusic)
+	{
+		if (UAudioComponent* Comp = EnsureMusicComponent(ExplorationMusicComp, TEXT("ExplorationMusicComp"), CurrentExplorationMusic))
+		{
+			// 同样先 Stop 再 Play，避免残留实例叠加
+			Comp->Stop();
+			Comp->SetSound(CurrentExplorationMusic);
+			Comp->SetVolumeMultiplier(ExplorationMusicVolume);
+			Comp->Play();
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[音乐] BOSS 战结束，环境音乐恢复（音量 %.2f）"), ExplorationMusicVolume);
 }

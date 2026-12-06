@@ -8,6 +8,8 @@
 
 class ACS_CubeProjectile;
 class UCS_LoadingScreenWidget;
+class UAudioComponent;
+class USoundBase;
 
 /**
  * 跨关卡保存的玩家状态
@@ -313,6 +315,28 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
 	void TravelToLevelWithFade(const FString& LevelName, float FadeOutTime = 0.6f, float HoldTime = 0.2f);
 
+	// ---------- 全局音乐管理 ----------
+
+	/*
+	 * 为什么音乐要放在 GameInstance：
+	 *   跨关卡常驻，切场景时音乐能延续，不会被新关卡的 Actor 销毁打断。
+	 *   如果每张地图各建一个音乐组件，就会出现"N 份音乐叠在一起响"，
+	 *   进出 BOSS 房时也很难统一静音。
+	 */
+
+	/** 设置关卡的环境音乐（关卡开始时播） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void SetExplorationMusic(USoundBase* Music, float FadeInTime = 1.5f, float Volume = 1.0f);
+
+	/** 切到 BOSS 战音乐（环境音乐淡出、战斗音乐淡入） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void PlayBossBattleMusic(USoundBase* Music, float FadeInTime = 1.5f,
+		float FadeOutTime = 2.0f, float Volume = 1.0f);
+
+	/** BOSS 结束：战斗音乐淡出、环境音乐回来 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void StopBossBattleMusic(float FadeOutTime = 2.0f, float FadeInTime = 1.5f);
+
 protected:
 	virtual void Init() override;
 
@@ -438,4 +462,31 @@ protected:
 
 	/** 是否已经有加载失败的信号（失败也要放行，不能把玩家卡在加载界面） */
 	bool bLoadingHadFailure = false;
+
+	// ============================================================
+	//  全局音乐（跨关卡常驻）
+	// ============================================================
+
+	/** 环境音乐（跨关卡保留，切关时重新挂到新世界） */
+	UPROPERTY()
+	TObjectPtr<UAudioComponent> ExplorationMusicComp;
+
+	/** BOSS 战音乐 */
+	UPROPERTY()
+	TObjectPtr<UAudioComponent> BossBattleMusicComp;
+
+	/** 当前环境音乐资源（BOSS 结束后要恢复它） */
+	UPROPERTY()
+	TObjectPtr<USoundBase> CurrentExplorationMusic;
+
+	/** 环境音乐音量（BOSS 结束后按这个恢复） */
+	float ExplorationMusicVolume = 1.0f;
+
+	/**
+	 * 创建 / 取得音乐组件
+	 *
+	 * 组件归属当前世界，切关后会重建，所以每次用之前都要先确认还有效。
+	 */
+	UAudioComponent* EnsureMusicComponent(TObjectPtr<UAudioComponent>& InOutComp,
+		const TCHAR* CompName, USoundBase* Sound);
 };
