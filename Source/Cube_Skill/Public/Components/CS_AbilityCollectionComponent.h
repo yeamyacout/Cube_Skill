@@ -111,7 +111,7 @@ public:
 	/**
 	 * 清空所有已获得的能力并回到基础白方块
 	 *
-	 * 调试用（配合 G/H/J/K/L）：锁回三格，并把 Gem 之类的表现一并收起来。
+	 * 调试用（配合 G/H/J/B/L）：锁回三格，并把 Gem 之类的表现一并收起来。
 	 * 不管之前选没选都会广播一次 OnSelectionChanged，表现层据此做全量刷新。
 	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|Ability")

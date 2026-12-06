@@ -62,78 +62,11 @@ void ACS_FireCubeProjectile::BeginPlay()
 
 	AcquireFlameTongues();
 
-	// 需要每帧检查方块朝向是否变化，变了就重新摆火舌
-	SetActorTickEnabled(true);
-
 	UE_LOG(LogCS_Fire, Log,
 		TEXT("[火焰] BeginPlay：碰撞=%d 任何碰撞即回收=%d 碰撞组件状态=%d"),
 		bEnableCollisionDetection ? 1 : 0,
 		bRecallOnAnyImpact ? 1 : 0,
 		CollisionComponent ? (int32)CollisionComponent->GetCollisionEnabled() : -1);
-}
-
-
-void ACS_FireCubeProjectile::Tick(float DeltaSeconds)
-{
-	Super::Tick(DeltaSeconds);
-
-	// 方块朝向变了就重新对齐火舌。
-	// 玩家飞行中旋转方块、或视角俯仰变化都会改变朝向，
-	// 若不重新摆，火舌会停留在旧方向（表现为"喷火方向不对"）。
-	const FQuat CurrentQuat = GetActorQuat();
-	if (CurrentQuat.Equals(LastTongueOrientation, 0.01f))
-	{
-		return;
-	}
-
-	LastTongueOrientation = CurrentQuat;
-	RepositionFlameTongues();
-}
-
-
-void ACS_FireCubeProjectile::RepositionFlameTongues()
-{
-	// 两侧火舌分别朝方块的两个面：用当前朝向重新算轴线
-	FVector Axis = FVector::ZeroVector;
-
-	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(GetOwner()))
-	{
-		if (IsValid(Player->CubeDisplayMesh))
-		{
-			Axis = Player->CubeDisplayMesh->GetComponentQuat().GetUpVector();
-		}
-	}
-
-	if (Axis.IsNearlyZero())
-	{
-		Axis = GetActorUpVector();
-	}
-
-	Axis.Z = 0.f;
-	Axis = Axis.GetSafeNormal();
-	if (Axis.IsNearlyZero())
-	{
-		Axis = GetActorForwardVector();
-		Axis.Z = 0.f;
-		Axis = Axis.GetSafeNormal();
-	}
-
-	const float HalfCube = FlameMuzzleOffset > 0.f
-		? FlameMuzzleOffset
-		: 75.f;
-
-	// A 朝 Axis，B 朝 -Axis，与首次生成时一致
-	if (IsValid(FlameTongueA))
-	{
-		FlameTongueA->SetActorLocation(GetActorLocation() + Axis * HalfCube);
-		FlameTongueA->SetActorRotation(FRotationMatrix::MakeFromX(Axis).Rotator());
-	}
-
-	if (IsValid(FlameTongueB))
-	{
-		FlameTongueB->SetActorLocation(GetActorLocation() - Axis * HalfCube);
-		FlameTongueB->SetActorRotation(FRotationMatrix::MakeFromX(-Axis).Rotator());
-	}
 }
 
 
@@ -221,41 +154,16 @@ void ACS_FireCubeProjectile::ApplyFlipRotation()
 	// 这样既不会丢掉“玩家基准”，又能让面朝方向和显示方块对应。
 	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(GetOwner()))
 	{
-		FQuat TargetQuat = FQuat::Identity;
-		bool bHasTarget = false;
-
-		if (IsValid(Player->CubeDisplayMesh))
+		UCS_CubeRotationComponent* Rotation = Player->CubeRotation;
+		if (!Rotation)
 		{
-			TargetQuat = Player->CubeDisplayMesh->GetComponentQuat();
-			bHasTarget = true;
-		}
-		else
-		{
-			UCS_CubeRotationComponent* Rotation = Player->CubeRotation;
-			if (!Rotation)
-			{
-				Rotation = Player->FindComponentByClass<UCS_CubeRotationComponent>();
-			}
-
-			if (Rotation)
-			{
-				TargetQuat = Rotation->GetDisplayQuat();
-				bHasTarget = true;
-			}
+			Rotation = Player->FindComponentByClass<UCS_CubeRotationComponent>();
 		}
 
-		if (bHasTarget)
+		if (Rotation)
 		{
-			// 把俯仰与翻滚清零，只保留水平朝向。
-			// 原因：显示方块的朝向带着相机的上下俯仰，
-			// 直接套到飞行中的方块上会变成"斜着飞"。
-			// 飞行方向由 ProjectileMovement 决定，方块只是视觉载体，
-			// 保持水平才符合"方块沿地面平移"的观感。
-			FRotator Flat = TargetQuat.Rotator();
-			Flat.Pitch = 0.f;
-			Flat.Roll = 0.f;
-
-			SetActorRotation(Flat);
+			const FQuat NewRotation = GetActorQuat() * Rotation->GetDisplayQuat().GetNormalized();
+			SetActorRotation(NewRotation, ETeleportType::TeleportPhysics);
 		}
 	}
 }
@@ -276,41 +184,8 @@ void ACS_FireCubeProjectile::AcquireFlameTongues()
 		return;
 	}
 
-	// 火舌喷射方向 = 方块上轴在水平面上的投影。
-	//
-	// 方块本身的俯仰已在 ApplyFlipRotation 里清零，上轴恒为世界竖直方向，
-	// 单靠 GetActorUpVector() 无法得到喷射方向。
-	// 于是改用"玩家视角下该面的朝向"决定水平方向：
-	//   玩家旋转手中方块 → 哪个面朝前 → 火舌就从那面水平喷出。
-	FVector Axis = FVector::ZeroVector;
-
-	// 优先沿用玩家显示方块当前的上轴（它包含了翻转结果与相机朝向）
-	if (ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(GetOwner()))
-	{
-		if (IsValid(Player->CubeDisplayMesh))
-		{
-			Axis = Player->CubeDisplayMesh->GetComponentQuat().GetUpVector();
-		}
-	}
-
-	// 兜底：用已生成的方块自身朝向
-	if (Axis.IsNearlyZero())
-	{
-		Axis = GetActorUpVector();
-	}
-
-	// 压到水平面：只保留 XY，并归一化
-	Axis.Z = 0.f;
-	Axis = Axis.GetSafeNormal();
-
-	// 退化时（上轴恰好竖直）退回方块正前方
-	if (Axis.IsNearlyZero())
-	{
-		Axis = GetActorForwardVector();
-		Axis.Z = 0.f;
-		Axis = Axis.GetSafeNormal();
-	}
-
+	// 整个方块已经转到当前翻转姿态；这里用方块本地上轴作为兜底方向
+	const FVector Axis = GetActorUpVector().GetSafeNormal();
 	const float MuzzleOffset = FlameMuzzleOffset > 0.f
 		? FlameMuzzleOffset
 		: FMath::Max(1.f, CubeSize * 0.5f);

@@ -124,7 +124,7 @@ void ACS_PlayerController::SetupInputComponent()
 		EnhancedInputComponent->BindAction(FlipForwardAction, ETriggerEvent::Started, this, &ACS_PlayerController::FlipForward);
 	}
 
-	// 调试键：G/H/J/K/L/U/I/O/P，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
+	// 调试键：G/H/J/B/L/U/I/O/P，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
 	BindAbilityDebugKeys(InputComponent);
 
 
@@ -324,7 +324,7 @@ UCS_AbilityCollectionComponent* ACS_PlayerController::GetAbilityCollection() con
 }
 
 
-// ==================== 调试键（G/H/J/K/L/U/I/O/P） ====================
+// ==================== 调试键（G/H/J/B/L/U/I/O/P） ====================
 
 void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponent)
 {
@@ -333,12 +333,12 @@ void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponen
 		return;
 	}
 
-	// 调试键不走 IA 资产，直接用原生键绑定；这些字母在 IMC_Move 里都没有占用。
-	// 只绑"按下"，按住不会连发。
+	// 调试键：G/H/J 解锁 1/2/3，B 全解锁，L 重置，U/I/O 预览旋转，P 打印状态
+	// 注意：K 已被上面的"手动杀死玩家"占用，这里的键位不能再碰 K
 	InInputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::J, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::K, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::B, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::L, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::U, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::I, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
@@ -362,7 +362,7 @@ void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
 	{
 		DebugUnlockAbilitySlot(2);
 	}
-	else if (Key == EKeys::K)
+	else if (Key == EKeys::B)
 	{
 		DebugUnlockAllAbilities();
 	}
@@ -394,7 +394,7 @@ void ACS_PlayerController::DebugUnlockAbilitySlot(int32 SlotIndex)
 	UCS_AbilityCollectionComponent* Collection = GetAbilityCollection();
 	if (!Collection)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[CS|Debug] 角色上没有能力集合组件，G/H/J/K 无效。"));
+		UE_LOG(LogTemp, Warning, TEXT("[CS|Debug] 角色上没有能力集合组件，G/H/J/B 无效。"));
 		return;
 	}
 

@@ -123,7 +123,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Ability")
 	UCS_AbilityCollectionComponent* GetAbilityCollection() const;
 
-	// ---------- 调试键（G/H/J/K/L/U/I/O/P，仅用于开发验证） ----------
+	// ---------- 调试键（G/H/J/B/L/U/I/O/P，仅用于开发验证） ----------
 
 	/**
 	 * 调试：解锁指定槽位
