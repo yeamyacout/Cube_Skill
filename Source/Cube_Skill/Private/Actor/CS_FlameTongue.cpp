@@ -11,6 +11,7 @@
 #include "Engine/CollisionProfile.h"
 #include "Engine/DamageEvents.h"
 #include "Engine/OverlapResult.h"
+#include "NiagaraComponent.h"
 #include "Engine/World.h"
 #include "GAS/GameplayTags/CSTag.h"
 #include "GameFramework/Controller.h"
