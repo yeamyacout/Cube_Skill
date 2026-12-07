@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Ability/CS_CubeAbilityDataAsset.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -90,13 +91,50 @@ void UCS_GameInstance::SavePlayerState(const FCSSavedPlayerState& InState)
 void UCS_GameInstance::ClearPlayerState()
 {
 	SavedPlayerState = FCSSavedPlayerState();
-	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空玩家状态"));
+
+	// 能力进度也是"玩家进度"的一部分：回到主界面 / 开新游戏时必须一起清。
+	// 切关卡不清这里——那正是要保留的东西，所以只能在这个"放弃进度"的入口清。
+	SavedAbilityState = FCSSavedAbilityState();
+
+	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空玩家状态（含能力进度）"));
 }
 
 void UCS_GameInstance::ClearCheckpoint()
 {
 	CheckpointData = FCSCheckpointData();
 	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空读档点"));
+}
+
+
+void UCS_GameInstance::SaveAbilityState(const FCSSavedAbilityState& InState)
+{
+	SavedAbilityState = InState;
+
+	// 只统计有解锁记录的格子：临时资产切关后指针会被 GC 置空，
+	// 但 AbilityNumber 还在，所以不能靠"指针非空"来数。
+	int32 UnlockedCount = 0;
+	for (const FCSSavedAbilitySlot& Slot : SavedAbilityState.Slots)
+	{
+		if (Slot.IsUnlocked())
+		{
+			++UnlockedCount;
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[能力进度] 已记录：解锁 %d 格，选中槽位 %d"),
+		UnlockedCount, SavedAbilityState.SelectedSlotIndex);
+}
+
+
+void UCS_GameInstance::ClearAbilityState()
+{
+	if (!HasAbilityState())
+	{
+		return;
+	}
+
+	SavedAbilityState = FCSSavedAbilityState();
+	UE_LOG(LogTemp, Log, TEXT("[能力进度] 已清空（下一关从三格全锁开始）"));
 }
 
 

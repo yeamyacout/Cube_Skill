@@ -10,6 +10,7 @@ class UCS_AbilitySystemComponent;
 class UCS_HealthComponent;
 class UCS_ElementComponent;
 class UCS_CubeAbilityDataAsset;
+class ACS_AbilityPickup;
 class UAbilitySystemComponent;
 class UGameplayAbility;
 class UAnimMontage;
@@ -34,14 +35,40 @@ public:
 	TObjectPtr<UCS_ElementComponent> ElementComponent;
 
 	/**
-	 * 击杀本敌人后，玩家获得的能力
+	 * 击杀本敌人后，掉落的拾取物里装的能力
 	 *
 	 * 留空表示这个敌人不掉能力（例如孢子小怪）。
-	 * 伤害归因已经由 HealthComponent 的 OnDeath(DamageCauser) 提供，
-	 * 这里只声明"掉什么"，不需要关心是谁打死的。
+	 *
+	 * 注意：能力**不再**在死亡瞬间直接塞进玩家口袋，而是生成一个
+	 * DeathPickupClass 拾取物放在地上，玩家走过去才拿到。
+	 * 所以这里的"掉什么"会被注入到生成的拾取物上，
+	 * 一个通用 BP_AbilityPickup 蓝图就能服务所有敌人。
 	 */
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Ability")
 	TObjectPtr<UCS_CubeAbilityDataAsset> GrantedAbility;
+
+	/**
+	 * 死亡时掉落的拾取物类（蓝图里选）
+	 *
+	 * 指向一个 ACS_AbilityPickup 的蓝图（例如 BP_AbilityPickup）。
+	 * 留空则不掉东西，只在 Output Log 里提示。
+	 *
+	 * 用 TSubclassOf<ACS_AbilityPickup> 而不是裸 AActor：
+	 * 编辑器里的类选择器只会列出拾取物及其子类，选错类从源头就没了。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Ability")
+	TSubclassOf<ACS_AbilityPickup> DeathPickupClass;
+
+	/**
+	 * 掉落点高出敌人脚底多少（cm）
+	 *
+	 * 敌人是胶囊体，原点在胶囊中心，尸体倒地后中心可能低于地面；
+	 * 直接按坐标生成会让拾取盒一半埋进地板，玩家踩过去碰不到触发区。
+	 * 所以按"脚底 + 这个值"生成，让它整个浮在地面之上。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|Ability",
+		meta = (ClampMin = "0.0", Units = "cm"))
+	float DeathPickupHeightOffset = 60.f;
 
 	/**
 	 * 孢子小怪的同时存活上限（全项目唯一的数字来源）
@@ -132,13 +159,29 @@ protected:
 	void GiveStartupAbilities();
 
 	/**
-	 * 死亡回调：把 GrantedAbility 发给击杀者（玩家）
+	 * 死亡回调：在尸体位置生成掉落拾取物
 	 *
-	 * 只认 DamageCauser 是玩家角色的情况；环境伤害 / 自杀 / 被别人打死都不发。
+	 * 只认 DamageCauser 是玩家角色的情况；环境伤害 / 自杀 / 被别人打死都不掉。
 	 * 必须标 UFUNCTION()：动态委托靠反射找函数。
+	 *
+	 * 为什么不再直接发能力：
+	 *   以前是击杀瞬间把 GrantedAbility 塞进玩家口袋，玩家没有任何操作。
+	 *   现在改成"掉在地上让玩家自己走过去捡"——拾取动作才有存在感，
+	 *   也顺便能挂上颜色 / 粒子这些视觉反馈。
 	 */
 	UFUNCTION()
 	void HandleEnemyDeath(AActor* DamageCauser);
+
+	/**
+	 * 在尸体位置生成掉落拾取物
+	 *
+	 * 用 SpawnActorDeferred 而不是 SpawnActor：拾取物要在 BeginPlay 之前
+	 * 拿到"这次掉的是什么能力"，否则 BeginPlay 里的配置日志会打印成蓝图旧值，
+	 * 排查"为什么掉错能力"时会完全看错方向。
+	 *
+	 * @return 生成的拾取物；没配置或生成失败时为空
+	 */
+	ACS_AbilityPickup* SpawnDeathPickup();
 
 private:
 	/** 出生点缓存（BeginPlay 时记录，供读档点复活使用） */
@@ -262,6 +305,28 @@ public:
 	FRotator GetSpawnRotationCached() const { return SpawnRotationCache; }
 
 	/**
+	 * 是否由刷怪盒在运行时生成（而不是关卡里摆好的常驻敌人）
+	 *
+	 * 这类敌人不能进读档点 / 复活重建名单：
+	 * 进了名单就会被原样刷回来，表现为"玩家死了那只怪还原地站着"，
+	 * 而刷怪盒那边也已经复位准备重刷，同一个位置会变成两只。
+	 * 它们的重刷由各自的刷怪盒负责（ResetForRespawn 重新武装，玩家再进盒才生成）。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Spawn")
+	bool IsSpawnedByTriggerBox() const;
+
+	/**
+	 * 刷怪盒生成成功后由盒子调用，给敌人打上"我来自刷怪盒"的标记
+	 *
+	 * 为什么不用 Owner 判断：APawn::PossessedBy 里引擎第一句就是
+	 * SetOwner(NewController)，AI 控制器一 possession，Owner 就变成 AIController，
+	 * 拿 Owner 比永远比不到刷怪盒（这个坑导致过"刷怪盒的怪怎么都清不掉"）。
+	 * 标记存在敌人自己身上，不会被任何占据流程改掉。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Spawn")
+	void MarkSpawnedByTriggerBox();
+
+	/**
 	 * 让敌人从死亡状态复活过来
 	 *
 	 * 只调 HealthComponent->ResetHealth() 是不够的：
@@ -301,6 +366,14 @@ public:
 	bool IsUniqueInLevel() const;
 
 private:
+
+	/**
+	 * 是否由刷怪盒生成
+	 *
+	 * 只由刷怪盒在生成成功后打标记，不能改建关卡快照反推：
+	 * 复活重建出来的同类敌人不该继承这个标记。
+	 */
+	bool bSpawnedByTriggerBox = false;
 
 	/** 是否处于待命状态（行为树已停） */
 	bool bIsDormant = false;

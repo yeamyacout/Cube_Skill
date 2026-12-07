@@ -206,6 +206,13 @@ void ACS_PlayerCharacter::BeginPlay()
 
 	if (UCS_AbilityCollectionComponent* Collection = FindComponentByClass<UCS_AbilityCollectionComponent>())
 	{
+		// ---------- 跨关卡保留：先把能力恢复回来，再做视觉初始化 ----------
+		// 顺序很关键：ApplyAbilityVisualSlot / RefreshAbilityGems 都直接读组件状态，
+		// 先恢复才能让"刚进关卡就带着上次的能力"一次到位，
+		// 不需要等下一帧再刷新（那会出现一帧的白色方块闪烁）。
+		// 新档（GameInstance 里没有快照）时它会返回 false，保持三格全锁。
+		Collection->RestoreAbilityStateFromGameInstance();
+
 		Collection->OnSelectionChanged.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilitySelectionChanged);
 		Collection->OnAbilityGranted.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilityGranted);
 

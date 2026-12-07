@@ -4,10 +4,12 @@
 
 #include "CoreMinimal.h"
 #include "Engine/GameInstance.h"
+#include "UObject/SoftObjectPath.h"
 #include "CS_GameInstance.generated.h"
 
 class ACS_CubeProjectile;
 class UCS_LoadingScreenWidget;
+class UCS_CubeAbilityDataAsset;
 class UAudioComponent;
 class USoundBase;
 
@@ -40,6 +42,95 @@ struct FCSSavedPlayerState
 
 	/** 是否有存档可恢复 */
 	bool IsValid() const { return Health > 0.f; }
+};
+
+/**
+ * 快照里的一个能力槽位
+ *
+ * 为什么不用单个 TObjectPtr 就完事：
+ *   调试键（G/H/J/B）在没配资产时会用 UCS_CubeAbilityDataAsset::CreateDefaultAbility
+ *   现场 NewObject 一个临时资产，它的 Outer 是玩家控制器。切关时控制器被销毁，
+ *   这个对象随之变成垃圾、指针被 GC 置空——如果快照只存指针，
+ *   玩家辛苦解锁的能力就这么"凭空消失"了（这个坑已经踩过一次）。
+ *
+ *   所以身份必须用"资产路径"或"能力编号"来表达，指针只当进程内的加速缓存。
+ */
+USTRUCT(BlueprintType)
+struct FCSSavedAbilitySlot
+{
+	GENERATED_BODY()
+
+	/**
+	 * 稳定身份：真实能力资产的路径
+	 *
+	 * 编辑器里建的 DA 资产都有自己的路径，切关、GC 都不会变。
+	 * 运行时临时资产没有路径，这里为空，靠 AbilityNumber 重建。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	FSoftObjectPath AssetPath;
+
+	/**
+	 * 本进程内仍然有效的引用（纯加速用）
+	 *
+	 * 切关后可能已被 GC 置空，恢复端必须校验 IsValid 后再用。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	TObjectPtr<UCS_CubeAbilityDataAsset> Resolved;
+
+	/**
+	 * 解锁时的能力编号（1/2/3）
+	 *
+	 * 兼作"这一格解锁过"的标记（0 = 未解锁）：
+	 * 即使指针和路径都失效，也能靠它按内置默认能力重建出来，
+	 * 保证调试流程下解锁的能力同样能跨关。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	int32 AbilityNumber = 0;
+
+	/** 这一格是否有解锁记录（不看指针是否还有效） */
+	bool IsUnlocked() const { return AbilityNumber > 0 || Resolved != nullptr || AssetPath.IsValid(); }
+};
+
+/**
+ * 跨关卡保留的能力快照
+ *
+ * 为什么单独一个结构，而不是复用 FCSSavedPlayerState 里那个
+ * TArray<TSubclassOf<ACS_CubeProjectile>>：
+ *   那个字段是"方块类"时代的产物，而能力的真实状态是
+ *   UCS_AbilityCollectionComponent 里的三个 UCS_CubeAbilityDataAsset 槽位
+ *   （能力身份、颜色、图标、方块类全在资产里）。
+ *   两套类型对不上，硬塞过去只会存进去一堆空值。
+ */
+USTRUCT(BlueprintType)
+struct FCSSavedAbilityState
+{
+	GENERATED_BODY()
+
+	/**
+	 * 三个槽位，下标 = 槽位号
+	 *
+	 * 长度固定为 3，和 UCS_AbilityCollectionComponent 一致；
+	 * 长度不一致时恢复端按 SlotCount 逐格取值，越界当空处理。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	TArray<FCSSavedAbilitySlot> Slots;
+
+	/** 当前选中的槽位；-1 = 基础白方块 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	int32 SelectedSlotIndex = -1;
+
+	/** 是否至少解锁过一个能力（全空说明这份快照没有恢复价值） */
+	bool HasAnyAbility() const
+	{
+		for (const FCSSavedAbilitySlot& Slot : Slots)
+		{
+			if (Slot.IsUnlocked())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 };
 
 /**
@@ -127,13 +218,23 @@ struct FCSCheckpointData
 {
 	GENERATED_BODY()
 
-	/** 玩家在读档点的位置 */
+	/** 玩家在读档点的位置（读档点没有复活锚点时的兜底） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
 	FVector PlayerLocation = FVector::ZeroVector;
 
-	/** 玩家在读档点的朝向 */
+	/** 玩家在读档点的朝向（同上，兜底用） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
 	FRotator PlayerRotation = FRotator::ZeroRotator;
+
+	/**
+	 * 存档时踩中的读档点 Actor 名
+	 *
+	 * 只存名字不存指针：复活可能发生在关卡重载之后，旧指针会失效。
+	 * 复活时按名字找回读档点，读它复活锚点的实时变换——
+	 * 这样策划在编辑器里挪动锚点后立刻生效，不需要重新踩一次读档点。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	FName CheckpointActorName = NAME_None;
 
 	/** 读档时玩家血量 */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
@@ -215,6 +316,36 @@ public:
 	 */
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
 	void ClearCheckpoint();
+
+	// ---------- 跨关卡保留的能力 ----------
+
+	/**
+	 * 保存能力快照（能力解锁 / 切换选中时写穿，不需要手工调用）
+	 *
+	 * 为什么是"随时写穿"而不是"切关前才存"：
+	 *   玩家获得能力的路径有很多（击杀掉落、调试键、蓝图），
+	 *   而离开关卡的路径也不只一个（出口光圈、死亡复活重载、蓝图切关）。
+	 *   在能力真正变化的那一刻记下来，就不用为每条离开路径各补一次保存。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void SaveAbilityState(const FCSSavedAbilityState& InState);
+
+	/** 读取能力快照 */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	const FCSSavedAbilityState& GetAbilityState() const { return SavedAbilityState; }
+
+	/** 是否有可恢复的能力（全空则不需要恢复，新关卡保持三格全锁） */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool HasAbilityState() const { return SavedAbilityState.HasAnyAbility(); }
+
+	/**
+	 * 清空能力快照
+	 *
+	 * 只在"放弃进度"时调用（回到主界面 / 开新游戏）。
+	 * 切关卡时**不能清**——那正是要保留的东西。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearAbilityState();
 
 	// ---------- 关卡初始敌人状态 ----------
 
@@ -407,6 +538,15 @@ protected:
 	/** 读档点数据 */
 	UPROPERTY()
 	FCSCheckpointData CheckpointData;
+
+	/**
+	 * 跨关卡保留的能力快照
+	 *
+	 * 生命周期：能力变化时写入 → 切关/死亡重载后由玩家角色读走恢复 →
+	 * 只有"回到主界面 / 开新游戏"才清空。
+	 */
+	UPROPERTY()
+	FCSSavedAbilityState SavedAbilityState;
 
 	/** 关卡初始敌人状态（关卡加载后记录一次） */
 	UPROPERTY()

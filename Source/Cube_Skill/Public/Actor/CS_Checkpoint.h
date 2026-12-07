@@ -10,12 +10,16 @@ class UBoxComponent;
 class UStaticMeshComponent;
 class UNiagaraComponent;
 class UNiagaraSystem;
+class UArrowComponent;
 
 /**
  * 读档点
  *
  * 玩家走进来就自动存档：记录当前位置与血量到 GameInstance。
  * 之后玩家死亡（血量归零或掉出地图），由 ACS_CheckpointManager 把他放回这里。
+ *
+ * 复活落点由本 Actor 上的【复活锚点】决定（RespawnAnchor 箭头），
+ * 不是"踩进触发盒那一刻"的位置——想在关卡里改落点，选中读档点拖那个箭头即可。
  *
  * 为什么用盒子而不是球：
  *   读档点通常是一条通道或一块区域，长方体更贴合地形，也方便对准门口/台阶。
@@ -38,6 +42,15 @@ public:
 	/** 手动激活存档（不改玩家位置，只写入 GameInstance） */
 	UFUNCTION(BlueprintCallable, Category = "CS|Checkpoint")
 	void ActivateFromPlayer(AActor* PlayerActor);
+
+	/**
+	 * 复活锚点的世界变换（脚底 + 朝向）
+	 *
+	 * 复活管理器按名字找到本读档点后读它，决定玩家复活后站哪、朝哪。
+	 * 没有锚点组件时退回 Actor 自身的变换，保证不会传送到世界原点。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Checkpoint")
+	FTransform GetRespawnTransform() const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -72,6 +85,19 @@ protected:
 	/** 视觉指示（圆环） */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Checkpoint")
 	TObjectPtr<UStaticMeshComponent> IndicatorMesh;
+
+	/**
+	 * 复活位置锚点
+	 *
+	 * 玩家死亡后复活到这个箭头的世界位置与朝向，而不是"踩进触发盒那一刻"的位置。
+	 * 摆放方式：在关卡里选中读档点，拖箭头位置调落点、转箭头调朝向。
+	 *
+	 * 语义是【脚底】：箭头放在地面，复活后角色的脚就踩在这个点。
+	 * 默认放在触发盒底面，所以直接摆在地面上就是对的。
+	 * 箭头只在编辑器可见（UArrowComponent 默认 bHiddenInGame = true），不影响画面。
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Checkpoint|Respawn")
+	TObjectPtr<UArrowComponent> RespawnAnchor;
 
 	/** 可选特效 */
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|Checkpoint")
