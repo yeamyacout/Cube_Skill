@@ -322,17 +322,21 @@ void ACS_NatureCubeProjectile::UpdateSideSprayTransforms()
 	const FVector RightFace = Center + SideDir * HalfSize;
 	const FVector LeftFace = Center - SideDir * HalfSize;
 
-	const FRotator BaseRot = GetActorRotation();
-	const FRotator RightRot(0.f, BaseRot.Yaw + 90.f, 0.f);
-	const FRotator LeftRot(0.f, BaseRot.Yaw - 90.f, 0.f);
+	// 朝向 = 方块的【完整旋转】× 面法线（本地 ±Y）。
+	// 必须用 Quat 相乘：之前是拿 Yaw ± 90 重新组一个 Rotator，
+	// Pitch / Roll 全被丢掉，于是方块翻滚后"喷口跟着面转到了新位置，
+	// 毒柱却还是水平朝外喷"——位置对、朝向不对。
+	const FQuat BaseQuat = GetActorQuat();
+	const FQuat RightQuat = BaseQuat * FRotator(0.f, 90.f, 0.f).Quaternion();
+	const FQuat LeftQuat = BaseQuat * FRotator(0.f, -90.f, 0.f).Quaternion();
 
 	if (SideSprayRightComp)
 	{
-		SideSprayRightComp->SetWorldLocationAndRotation(RightFace, RightRot);
+		SideSprayRightComp->SetWorldLocationAndRotation(RightFace, RightQuat);
 	}
 	if (SideSprayLeftComp)
 	{
-		SideSprayLeftComp->SetWorldLocationAndRotation(LeftFace, LeftRot);
+		SideSprayLeftComp->SetWorldLocationAndRotation(LeftFace, LeftQuat);
 	}
 }
 
