@@ -417,6 +417,20 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
 	TSubclassOf<UCS_PauseMenuWidget> PauseMenuWidgetClass;
 
+	/**
+	 * 血量 UI 控件类（填 Widget_BP 生成的类，或 WBP_HealthBar）
+	 *
+	 * 留空则不显示血量条。
+	 * 控件在 BeginPlay 时创建并挂到视口，之后由控件自己订阅
+	 * HealthComponent 的百分比变化，不需要每帧刷新。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|HUD")
+	TSubclassOf<class UUserWidget> HealthWidgetClass;
+
+	/** 已创建的血量界面实例 */
+	UPROPERTY()
+	TObjectPtr<class UUserWidget> HealthWidget;
+
 	/** 主界面关卡名 */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
 	FString MainMenuLevelName = TEXT("L_MainMenu");

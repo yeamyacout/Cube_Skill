@@ -12,6 +12,12 @@
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"
 #include "TimerManager.h"
+#include "Blueprint/WidgetTree.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/Border.h"
+#include "Components/SizeBox.h"
+#include "Components/ProgressBar.h"
 
 // 血量 UI 专用的日志分类，Output Log 里过滤 "CS_HealthUI" 即可。
 DEFINE_LOG_CATEGORY_STATIC(LogCSHealthUI, Log, All);
@@ -26,8 +32,16 @@ DEFINE_LOG_CATEGORY_STATIC(LogCSHealthUI, Log, All);
  *   3. 先按当前百分比画一次，否则会一直显示满血直到第一次受伤
  */
 void UCS_HealthWidget::NativeConstruct()
-{
-	Super::NativeConstruct();
+{	Super::NativeConstruct();
+
+	// ---------- 0. 控件树为空时自动搭一个默认血条 ----------
+	// 这样"新建一个继承本类的空 Widget Blueprint"就能直接用，
+	// 不用非得去设计器里手动拖 ProgressBar 再改名。
+	// 想自定义样式就在设计器里自己放控件，这里不会再插手。
+	if (!HealthBar && WidgetTree && !WidgetTree->RootWidget)
+	{
+		BuildDefaultLayout();
+	}
 
 	// ---------- 1. 拿血条控件 ----------
 	// BindWidgetOptional 是按变量名自动绑的，名字对不上就是 nullptr。
@@ -207,4 +221,53 @@ void UCS_HealthWidget::UnbindHealth()
 		CachedHealth->OnHealthPercentChanged.RemoveDynamic(this, &UCS_HealthWidget::HandleHealthPercentChanged);
 		CachedHealth = nullptr;
 	}
+}
+
+void UCS_HealthWidget::BuildDefaultLayout()
+{
+	if (!WidgetTree)
+	{
+		return;
+	}
+
+	// 默认布局：左上角一条横向血条，深色底 + 红色填充。
+	// 用 CanvasPanel 做根，位置靠锚点固定在左上，不随分辨率跑偏。
+	UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
+	if (!Root)
+	{
+		return;
+	}
+	WidgetTree->RootWidget = Root;
+
+	// 尺寸容器：血条固定 320x22，避免被拉伸变形
+	USizeBox* SizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("HealthSizeBox"));
+	SizeBox->SetWidthOverride(320.f);
+	SizeBox->SetHeightOverride(22.f);
+
+	if (UCanvasPanelSlot* CanvasSlot = Root->AddChildToCanvas(SizeBox))
+	{
+		// 锚点左上角，离屏幕边缘留点边距
+		CanvasSlot->SetAnchors(FAnchors(0.f, 0.f));
+		CanvasSlot->SetAlignment(FVector2D(0.f, 0.f));
+		CanvasSlot->SetPosition(FVector2D(40.f, 40.f));
+		CanvasSlot->SetAutoSize(false);
+		CanvasSlot->SetSize(FVector2D(320.f, 22.f));
+	}
+
+	// 深色底：血条掉下去的部分一眼能看出来
+	UBorder* Back = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("HealthBack"));
+	Back->SetBrushColor(FLinearColor(0.05f, 0.05f, 0.05f, 0.85f));
+	Back->SetPadding(FMargin(2.f));
+	SizeBox->AddChild(Back);
+
+	// 进度条本身——变量名必须是 HealthBar，BindWidgetOptional 才认
+	HealthBar = WidgetTree->ConstructWidget<UProgressBar>(UProgressBar::StaticClass(), TEXT("HealthBar"));
+	if (!HealthBar)
+	{
+		return;
+	}
+
+	HealthBar->SetPercent(1.f);
+	HealthBar->SetFillColorAndOpacity(FLinearColor(0.85f, 0.15f, 0.15f, 1.f));
+	Back->SetContent(HealthBar);
 }
