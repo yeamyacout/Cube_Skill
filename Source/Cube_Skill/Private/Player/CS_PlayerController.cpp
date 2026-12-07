@@ -29,6 +29,7 @@
 #include "Player/CS_GameInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "Framework/Application/SlateApplication.h"
+#include "Blueprint/UserWidget.h"
 
 namespace
 {
@@ -899,6 +900,17 @@ void ACS_PlayerController::BeginPlay()
 	{
 		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(
 			this, &ACS_PlayerController::HandleAppActivationChanged);
+	}
+
+	// 血量 UI：只创建一次，挂到视口。
+	// 控件自己会去订阅 HealthComponent，这里不负责刷新数值。
+	if (HealthWidgetClass && !HealthWidget)
+	{
+		HealthWidget = CreateWidget<UUserWidget>(this, HealthWidgetClass);
+		if (HealthWidget)
+		{
+			HealthWidget->AddToViewport();
+		}
 	}
 }
 

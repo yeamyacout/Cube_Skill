@@ -40,8 +40,8 @@ UCS_GameInstance::UCS_GameInstance()
 	// 关卡显示名的默认值：GameInstance 是纯 C++ 类，没有地方在编辑器里配，
 	// 所以内置一份，用户在 BP_GameInstance 里加同名 key 就能覆盖。
 	LevelDisplayNames.Add(TEXT("L_CursedPlateau3"), NSLOCTEXT("CSLevel", "L_CursedPlateau3", "诅咒高原"));
-	LevelDisplayNames.Add(TEXT("L_DwarvenThrone1"), NSLOCTEXT("CSLevel", "L_DwarvenThrone1", "矮人王座"));
-	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "暗黑城堡"));
+	LevelDisplayNames.Add(TEXT("L_DwarvenThrone1"), NSLOCTEXT("CSLevel", "L_DwarvenThrone1", "雷霆王座"));
+	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "猩红炼狱"));
 	LevelDisplayNames.Add(TEXT("L_MainMenu"), NSLOCTEXT("CSLevel", "L_MainMenu", "主菜单"));
 	LevelDisplayNames.Add(TEXT("TestMap"), NSLOCTEXT("CSLevel", "TestMap", "测试关卡"));
 }
