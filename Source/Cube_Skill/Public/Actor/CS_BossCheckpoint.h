@@ -126,6 +126,16 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
 	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToActivate;
 
+	/**
+	 * 本房间的刷怪盒
+	 *
+	 * Boss 由刷怪盒动态生成时，BossesToActivate 拖不进去（编辑器里没有实例）。
+	 * 改成拖刷怪盒：音乐控制器靠这个字段判断"这个存档点管的是哪个房间"，
+	 * 从而实现打完 A 房就恢复背景音乐、进 B 房再重新开始。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
+	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> BossSpawnBoxes;
+
 	/** 是否每次进入都重新存档（false = 只存第一次，适合 Boss 房） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint")
 	bool bResaveEveryEntry = false;
@@ -173,6 +183,9 @@ public:
 	 * 才能判断什么时候该结束战斗音乐。
 	 */
 	const TArray<TObjectPtr<ACS_EnemyCharacter>>& GetBossesToActivate() const { return BossesToActivate; }
+
+	/** 本存档点关联的刷怪盒（音乐控制器用这个判断房间归属） */
+	const TArray<TObjectPtr<class ACS_EnemyTriggerBox>>& GetBossSpawnBoxes() const { return BossSpawnBoxes; }
 
 private:
 	/** 是否已激活 */

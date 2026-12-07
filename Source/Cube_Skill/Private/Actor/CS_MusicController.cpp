@@ -136,16 +136,20 @@ void ACS_MusicController::CheckCheckpointTriggers()
 		return;
 	}
 
-	// 已经是战斗状态时，看本场战斗是否结束
+	// 已经是战斗状态时，只结算"当前这场"
 	if (bInBattle)
 	{
 		// ---- 1. 配了刷怪盒：只看盒子 ----
 		// Boss 由刷怪盒动态生成时，存档点那边拖不进 Boss，
-		// 只能靠盒子自己报"我的敌人死了没"。全部打死才算结束。
-		if (WatchedSpawnBoxes.Num() > 0)
+		// 只能靠盒子自己报"我的敌人死了没"。
+		//
+		// 注意只检查 CurrentBattleBoxes，不是全部 WatchedSpawnBoxes：
+		// 一关多个 Boss 房时，打完 A 就该让音乐回到背景，
+		// 而不是等 B、C 也打完（那样 A 房里会一直响着战斗音乐）。
+		if (CurrentBattleBoxes.Num() > 0)
 		{
 			bool bAllBoxesCleared = true;
-			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : WatchedSpawnBoxes)
+			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : CurrentBattleBoxes)
 			{
 				if (!IsValid(Box))
 				{
@@ -163,29 +167,19 @@ void ACS_MusicController::CheckCheckpointTriggers()
 
 			if (bAllBoxesCleared)
 			{
-				UE_LOG(LogTemp, Log, TEXT("[音乐控制] 所有刷怪盒的 Boss 已被击败，结束战斗音乐"));
+				UE_LOG(LogTemp, Log, TEXT("[音乐控制] 本场战斗的 Boss 已被击败，结束战斗音乐"));
 				EndBattleMusic();
 			}
 			return;
 		}
 
-		// ---- 2. 没配刷怪盒：按存档点的 Boss 列表判断 ----
-		// 所有触发过的存档点，只要有一处 Boss 还活着就继续战斗。
-		// （一关多个 Boss 房时，打完一个不该让另一个也静音）
-		bool bAnyBossAlive = false;
-		for (const TObjectPtr<ACS_BossCheckpoint>& Checkpoint : TriggeredCheckpoints)
+		// ---- 2. 没配刷怪盒：按当前存档点的 Boss 列表判断 ----
+		if (IsValid(ActiveCheckpoint) && !AreBossesOfCheckpointAllDead(ActiveCheckpoint))
 		{
-			if (IsValid(Checkpoint) && !AreBossesOfCheckpointAllDead(Checkpoint))
-			{
-				bAnyBossAlive = true;
-				break;
-			}
+			return;   // 本场还没打完
 		}
 
-		if (!bAnyBossAlive)
-		{
-			EndBattleMusic();
-		}
+		EndBattleMusic();
 		return;
 	}
 
@@ -203,8 +197,8 @@ void ACS_MusicController::CheckCheckpointTriggers()
 			continue;
 		}
 
-		// 已经触发过的不重复处理（避免反复切换音乐）
-		if (TriggeredCheckpoints.Contains(Checkpoint))
+		// 已经在里面的存档点不重复触发（离开后再进来才会重新开始）
+		if (ActiveCheckpoint == Checkpoint)
 		{
 			continue;
 		}
@@ -217,14 +211,86 @@ void ACS_MusicController::CheckCheckpointTriggers()
 
 		if (HorizontalDistSq <= FMath::Square(400.f))
 		{
-			TriggeredCheckpoints.Add(Checkpoint);
+			ActiveCheckpoint = Checkpoint;
 
-			UE_LOG(LogTemp, Log, TEXT("[音乐控制] 玩家进入 Boss 存档点 %s，开始战斗音乐"),
-				*Checkpoint->GetName());
+			// 决定这一场要盯哪些刷怪盒：
+			//   优先用存档点自己配的 Boss 列表反查刷怪盒；
+			//   没配就退回到控制器上的整个列表（兼容单房间场景）。
+			CurrentBattleBoxes.Reset();
+			ResolveBattleBoxesForCheckpoint(Checkpoint);
+
+			UE_LOG(LogTemp, Log, TEXT("[音乐控制] 玩家进入 Boss 存档点 %s，开始战斗音乐（盯 %d 个刷怪盒）"),
+				*Checkpoint->GetName(), CurrentBattleBoxes.Num());
 
 			PlayBattleMusic();
 			break;
 		}
+	}
+}
+
+
+void ACS_MusicController::ResolveBattleBoxesForCheckpoint(ACS_BossCheckpoint* Checkpoint)
+{
+	// 把"这个存档点管的刷怪盒"挑出来。
+	//
+	// 优先用存档点上直接配置的 BossSpawnBoxes：
+	// 刷怪盒生成的 Boss 在编辑器里没有实例，BossesToActivate 拖不进去，
+	// 只能靠拖刷怪盒来指明"这个存档点管哪个房间"。
+	if (!IsValid(Checkpoint))
+	{
+		return;
+	}
+
+	const TArray<TObjectPtr<ACS_EnemyTriggerBox>>& OwnBoxes = Checkpoint->GetBossSpawnBoxes();
+	if (OwnBoxes.Num() > 0)
+	{
+		CurrentBattleBoxes = OwnBoxes;
+		return;
+	}
+
+	// 存档点没配刷怪盒：退回到按 Boss 类匹配（静态 Boss 的场景）
+	if (WatchedSpawnBoxes.Num() == 0)
+	{
+		return;
+	}
+
+	const TArray<TObjectPtr<ACS_EnemyCharacter>>& BossList = Checkpoint->GetBossesToActivate();
+
+	if (BossList.Num() == 0)
+	{
+		// 什么都没配：退回整个列表，保证音乐至少能正常结束
+		CurrentBattleBoxes = WatchedSpawnBoxes;
+		return;
+	}
+
+	// 收集这个存档点关心的 Boss 类
+	TSet<UClass*> BossClasses;
+	for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossList)
+	{
+		if (IsValid(Boss))
+		{
+			BossClasses.Add(Boss->GetClass());
+		}
+	}
+
+	for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : WatchedSpawnBoxes)
+	{
+		if (!IsValid(Box))
+		{
+			continue;
+		}
+
+		// 盒子的敌人类属于这个存档点管的 Boss → 归本场战斗
+		if (BossClasses.Contains(Box->GetEnemyClass()))
+		{
+			CurrentBattleBoxes.Add(Box);
+		}
+	}
+
+	// 一个都没匹配上：退回到整个列表，避免战斗音乐永远结束不了
+	if (CurrentBattleBoxes.Num() == 0)
+	{
+		CurrentBattleBoxes = WatchedSpawnBoxes;
 	}
 }
 

@@ -102,6 +102,22 @@ private:
 	UPROPERTY()
 	TArray<TObjectPtr<ACS_BossCheckpoint>> TriggeredCheckpoints;
 
+	/** 当前正在打的是哪个房间的存档点 */
+	UPROPERTY()
+	TObjectPtr<ACS_BossCheckpoint> ActiveCheckpoint;
+
+	/**
+	 * 本场战斗要盯的刷怪盒
+	 *
+	 * 一关多个 Boss 房时，每个存档点只盯自己房间的刷怪盒——
+	 * 打完 A 房就恢复背景音乐，而不是等 B、C 也打完。
+	 */
+	UPROPERTY()
+	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> CurrentBattleBoxes;
+
+	/** 按存档点算出本场要盯的刷怪盒（按 Boss 类匹配） */
+	void ResolveBattleBoxesForCheckpoint(ACS_BossCheckpoint* Checkpoint);
+
 	/** 刷新监听列表：没手动配就自动找场景里的 Boss 存档点 */
 	void RefreshWatchedCheckpoints();
 
