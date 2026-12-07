@@ -464,6 +464,20 @@ public:
 	void SetPendingRespawn(bool bPending) { bPendingRespawn = bPending; }
 
 	/**
+	 * 进关卡后是否要自动弹出帮助界面（读一次就清掉）
+	 *
+	 * 为什么放在 GameInstance 而不是主菜单直接弹：
+	 *   主菜单点完「开始游戏」马上切关，PlayerController 会被销毁重建，
+	 *   只有 GameInstance 的标记能跨过这次切关活下来。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Help")
+	bool ConsumePendingHelpPopup() { const bool bWas = bPendingHelpPopup; bPendingHelpPopup = false; return bWas; }
+
+	/** 标记"进关后自动弹一次帮助"（主菜单点开始游戏时设置） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Help")
+	void SetPendingHelpPopup(bool bPending) { bPendingHelpPopup = bPending; }
+
+	/**
 	 * 淡出 -> 切关卡 -> 淡入
 	 *
 	 * 保留这个旧接口供已有蓝图调用，内部已经改成走 TravelToLevel（带加载界面）。
@@ -554,6 +568,9 @@ protected:
 
 	/** 是否正在为死亡复活而重载关卡 */
 	bool bPendingRespawn = false;
+
+	/** 进关卡后是否自动弹出一次帮助界面（主菜单点「开始游戏」时置位） */
+	bool bPendingHelpPopup = false;
 
 	/** 已被永久击杀的敌人类（死亡复活时不再刷新） */
 	UPROPERTY()

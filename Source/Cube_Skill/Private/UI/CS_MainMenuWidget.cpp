@@ -167,6 +167,13 @@ void UCS_MainMenuWidget::HandleStartClicked()
 
 		UE_LOG(LogCSMainMenu, Log, TEXT("开始游戏 -> %s"), *StartLevelName.ToString());
 
+		// 进关后自动弹一次帮助：标记放在 GameInstance 上，
+		// 因为点完开始游戏 PlayerController 会被销毁重建，只有它能跨过切关。
+		if (bShowHelpOnStart)
+		{
+			GI->SetPendingHelpPopup(true);
+		}
+
 		// 走统一的加载流程：黑屏 + 进度条 + 异步预加载，避免进关卡前卡住几秒。
 		// 注意不要再用 ClientSetCameraFade(bHoldWhenFinished=true)：
 		// 那样会在新关卡里留下永久黑屏（没人负责淡入）。
