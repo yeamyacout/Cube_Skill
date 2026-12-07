@@ -71,18 +71,31 @@ void ACS_StagePortal::BeginPlay()
 
 	TriggerVolume->OnComponentBeginOverlap.AddDynamic(this, &ACS_StagePortal::HandlePlayerEnter);
 
-	// 没指定 BOSS 就自动找场景里的敌人
-	if (!BossActor)
+	// 编辑器里选了 BOSS 类：直接用它，不需要场景里存在实例。
+	// 这是"敌人运行时生成"场景下的唯一可用配置方式。
+	if (BossClass)
 	{
+		BossClassCache = BossClass;
+		RegisterBossClassWithGameInstance();
+		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 按类锁定 BOSS: %s（不需要场景实例）"),
+			*BossClass->GetName());
+	}
+	else if (!BossActor)
+	{
+		// 没选类也没拖实例：退回自动查找（兼容老的摆放式关卡）
 		AutoFindBoss();
 	}
 
-	// 绑定 BOSS 的死亡事件
+	// 绑定 BOSS 的死亡事件（仅"场景里摆了 BOSS"时才有实例可绑）
 	if (BossActor)
 	{
 		// 记住 BOSS 的类：敌人会在玩家死亡时被销毁重建，
 		// 保存类才能在之后按类找回新的那只。
-		BossClassCache = BossActor->GetClass();
+		// 显式配了 BossClass 时以它为准，不被实例反推的类覆盖。
+		if (!BossClass)
+		{
+			BossClassCache = BossActor->GetClass();
+		}
 
 		if (UCS_HealthComponent* Health = BossActor->FindComponentByClass<UCS_HealthComponent>())
 		{
@@ -95,9 +108,11 @@ void ACS_StagePortal::BeginPlay()
 				*BossActor->GetName());
 		}
 	}
-	else
+	else if (!BossClass)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[关卡出口] %s 没有指定 BOSS，光圈将保持隐藏"), *GetName());
+		// BossClass 也没配，说明这个光圈确实没指定任何 BOSS。
+		// （配了 BossClass 时不需要场景实例，这是正常状态，不该报警）
+		UE_LOG(LogTemp, Warning, TEXT("[关卡出口] %s 既没有 BossClass 也没有 BossActor，光圈将保持隐藏"), *GetName());
 	}
 }
 
@@ -312,7 +327,16 @@ void ACS_StagePortal::EnsureBossBinding()
 
 void ACS_StagePortal::RefreshBossClassFromScene()
 {
-	// 优先用实例上拖入的 BossActor
+	// ---------- 1. 编辑器里显式选的类：优先级最高 ----------
+	// 这条路径不要求场景里存在实例，所以运行时生成的 BOSS 也适用。
+	if (BossClass)
+	{
+		BossClassCache = BossClass;
+		RegisterBossClassWithGameInstance();
+		return;
+	}
+
+	// ---------- 2. 实例上拖入的 BossActor ----------
 	if (IsValid(BossActor))
 	{
 		BossClassCache = BossActor->GetClass();
@@ -361,6 +385,21 @@ void ACS_StagePortal::RefreshBossClassFromScene()
 		BossClassCache = FoundEnemies[0]->GetClass();
 		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 兜底取第一个敌人的类作为 BOSS: %s"),
 			*BossClassCache->GetName());
+	}
+}
+
+
+void ACS_StagePortal::RegisterBossClassWithGameInstance()
+{
+	if (!BossClass)
+	{
+		return;
+	}
+
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		// 幂等，可以每帧调；真正需要的只有 BeginPlay 那一次
+		GI->RegisterBossClass(BossClass);
 	}
 }
 
