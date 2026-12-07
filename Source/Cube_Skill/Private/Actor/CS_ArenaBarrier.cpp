@@ -89,7 +89,7 @@ void ACS_ArenaBarrier::BeginPlay()
 	else
 	{
 		UE_LOG(LogTemp, Warning,
-			TEXT("[空气墙] %s 没有配置 BossesToManage 或 BossSpawnBoxes，这道墙不会自动解除"), *GetName());
+			TEXT("[空气墙] %s 没有配置 BossesToManage，这道墙不会自动解除"), *GetName());
 	}
 
 	// 音乐：环境音乐在关卡开始就播。
@@ -99,16 +99,22 @@ void ACS_ArenaBarrier::BeginPlay()
 	// 如果每个都用自己的音频组件播同一首环境音乐，
 	// 就会出现"N 份音乐叠在一起响"，进出 BOSS 房时也很难统一静音。
 	// 交给 GameInstance 后全关只有一份，状态统一。
-	if (ExplorationMusic)
+	//
+	// 由 CS_MusicController 统一管理音乐时（bManageMusic = false），
+	// 这里什么都不做，避免两套系统各播一份背景音乐。
+	if (bManageMusic)
 	{
-		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+		if (ExplorationMusic)
 		{
-			GI->SetExplorationMusic(ExplorationMusic, MusicFadeInTime, ExplorationMusicVolume);
+			if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+			{
+				GI->SetExplorationMusic(ExplorationMusic, MusicFadeInTime, ExplorationMusicVolume);
+			}
 		}
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[空气墙] %s 没有配置 Exploration Music，不会播放环境音乐"), *GetName());
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[空气墙] %s 没有配置 Exploration Music，不会播放环境音乐"), *GetName());
+		}
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[空气墙] %s 就绪，触发区 %s，墙面尺寸 %s，负责 Boss %d 个"),
@@ -130,11 +136,7 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 	// 每帧检查本墙负责的 Boss 是不是都被打死了。
 	// 用查击杀记录而不是 OnDeath 绑定：敌人会在玩家死亡时整体销毁重建，
 	// 旧绑定跟着消失，重建后的新 Boss 死亡时墙收不到通知。
-	// 战斗结束判定：BossesToManage（静态 Boss）和 BossSpawnBoxes（刷怪盒生成的 Boss）
-	// 两边都要满足。只填了其中一个时，另一个视为"已满足"（因为没配就等于不管）。
-	const bool bHasAnyBossSource = (BossesToManage.Num() > 0 || BossSpawnBoxes.Num() > 0);
-
-	if (!bBossDefeated && bHasAnyBossSource)
+	if (!bBossDefeated && (BossesToManage.Num() > 0 || BossSpawnBoxes.Num() > 0))
 	{
 		bool bAllKilled = true;
 
@@ -164,8 +166,8 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 			}
 		}
 
-		// ---- 2. 刷怪盒生成的 Boss：问盒子自己 ----
-		// 盒子有 IsEnemyDefeated()，内部已经处理好"还没刷出来"和"刷出来被打死"两种情况。
+		// ---- 2. 刷怪盒生成的 Boss：直接问盒子 ----
+		// 盒子内部已处理"还没刷出来"和"刷出来被打死"两种情况。
 		if (bAllKilled && BossSpawnBoxes.Num() > 0)
 		{
 			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : BossSpawnBoxes)
@@ -191,8 +193,8 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 			bBossDefeated = true;
 			LowerBarrier();
 			UE_LOG(LogTemp, Log,
-				TEXT("[空气墙] 本房间 Boss 全部被击败（静态 %d 个，刷怪盒 %d 个），解除阻挡"),
-				BossesToManage.Num(), BossSpawnBoxes.Num());
+				TEXT("[空气墙] %s 本房间 Boss 全部被击败（静态 %d，刷怪盒 %d），解除阻挡"),
+				*GetName(), BossesToManage.Num(), BossSpawnBoxes.Num());
 		}
 	}
 
@@ -360,8 +362,8 @@ void ACS_ArenaBarrier::ResetBarrierForRespawn()
 void ACS_ArenaBarrier::PlayBossMusic()
 {
 	// 音乐默认交给 CS_MusicController 统一管理。
-	// 这里再切一次战斗音乐会和它打架：
-	// 实测表现为"战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
+	// 这里再切一次会和它打架：实测表现为
+	// "战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
 	if (!bManageMusic)
 	{
 		return;

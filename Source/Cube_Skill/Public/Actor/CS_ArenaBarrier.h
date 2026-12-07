@@ -120,14 +120,14 @@ protected:
 	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToManage;
 
 	/**
-	 * 本房间的刷怪盒（Boss 由它动态生成时用这个，而不是 BossesToManage）
+	 * 本房间的刷怪盒（Boss 由刷怪盒动态生成时用这个）
 	 *
-	 * 为什么需要它：Boss 如果是刷怪盒踩点生成的，编辑器里根本不存在那个实例，
+	 * 为什么需要它：刷怪盒踩点生成的 Boss 在编辑器里不存在那个实例，
 	 * BossesToManage 没法拖进去。改成拖"刷怪盒"——盒子本身是关卡里摆好的，
 	 * 墙直接问盒子"你生成的敌人死了没"即可。
 	 *
-	 * BossesToManage 和 BossesToSpawn 可以只填一个，也可以都填：
-	 * 两者都填时，要求【两边都满足】才算战斗结束。
+	 * 和 BossesToManage 可以只填一个，也可以都填；
+	 * 都填时要求两边都满足才算战斗结束。
 	 */
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
 	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> BossSpawnBoxes;
@@ -174,11 +174,11 @@ private:
 	/**
 	 * 是否由空气墙自己管理战斗音乐
 	 *
-	 * 默认关闭：现在音乐统一交给 CS_MusicController 管理。
-	 * 两个地方都去切战斗音乐会互相覆盖——实测会出现"刚响起战斗音乐，
-	 * 一秒后被空气墙的背景音乐顶掉"这种异常。
+	 * 默认关闭：音乐统一交给 CS_MusicController 管理。
+	 * 两个地方都切战斗音乐会互相覆盖——实测表现为
+	 * "战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
 	 *
-	 * 老关卡如果想继续用空气墙这套逻辑，把它打开即可。
+	 * 老关卡想继续用空气墙这套逻辑，把它打开即可。
 	 */
 	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music")
 	bool bManageMusic = false;

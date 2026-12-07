@@ -80,6 +80,16 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Music|Battle")
 	TArray<TObjectPtr<ACS_BossCheckpoint>> WatchedCheckpoints;
 
+	/**
+	 * 要监听哪些刷怪盒
+	 *
+	 * Boss 由刷怪盒动态生成时用这个：存档点的 BossesToActivate 拖不进去，
+	 * 但刷怪盒是关卡里摆好的实体，可以直接拖。
+	 * 这些盒子里的敌人都被打死后，战斗音乐结束。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Music|Battle")
+	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> WatchedSpawnBoxes;
+
 	/** 是否在关卡开始时自动播放背景音乐 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Music")
 	bool bAutoPlayOnBeginPlay = true;

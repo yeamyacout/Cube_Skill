@@ -3,6 +3,7 @@
 
 #include "Actor/CS_StagePortal.h"
 
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/SphereComponent.h"
@@ -245,6 +246,31 @@ void ACS_StagePortal::EnsureBossBinding()
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
 	if (!GI)
 	{
+		return;
+	}
+
+	// ---------- 优先：配了刷怪盒就只看盒子 ----------
+	// 刷怪盒生成的 Boss 在编辑器里没有实例，也没法靠类名查击杀记录
+	// （同类的普通怪可能混在一起），直接问盒子最可靠。
+	if (IsValid(BossSpawnBox))
+	{
+		// 盒子还没触发（Boss 没刷出来）或 Boss 还活着 → 光圈保持关闭
+		const bool bBoxBossDead = BossSpawnBox->HasTriggered() && BossSpawnBox->IsEnemyDefeated();
+
+		if (bBoxBossDead)
+		{
+			if (!bPortalActive)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[关卡出口] 刷怪盒 %s 的 Boss 已被击败，激活光圈"),
+					*BossSpawnBox->GetName());
+				ActivatePortal();
+			}
+		}
+		else if (bPortalActive)
+		{
+			DeactivatePortal();
+		}
+
 		return;
 	}
 

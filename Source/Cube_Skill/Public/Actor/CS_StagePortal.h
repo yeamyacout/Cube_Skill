@@ -114,6 +114,17 @@ protected:
 	TObjectPtr<ACS_EnemyCharacter> BossActor;
 
 	/**
+	 * 产出 BOSS 的刷怪盒（Boss 由刷怪盒动态生成时用这个）
+	 *
+	 * 刷怪盒生成的 Boss 在编辑器里不存在实例，BossActor 拖不进去。
+	 * 把刷怪盒拖到这里，传送点会一直等到"盒子刷出的敌人被打死"才激活。
+	 *
+	 * 和 BossActor 二选一即可，都填时以刷怪盒为准。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|Portal")
+	TObjectPtr<class ACS_EnemyTriggerBox> BossSpawnBox;
+
+	/**
 	 * BOSS 的类（运行时缓存，用于重建后找回新实例）
 	 *
 	 * 敌人被销毁重建后，按这个类在场景里重新找最新的那只，

@@ -4,6 +4,7 @@
 #include "Actor/CS_MusicController.h"
 
 #include "Actor/CS_BossCheckpoint.h"
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -135,9 +136,40 @@ void ACS_MusicController::CheckCheckpointTriggers()
 		return;
 	}
 
-	// 已经是战斗状态时，只看"当前战斗的 Boss 是否死光"
+	// 已经是战斗状态时，看本场战斗是否结束
 	if (bInBattle)
 	{
+		// ---- 1. 配了刷怪盒：只看盒子 ----
+		// Boss 由刷怪盒动态生成时，存档点那边拖不进 Boss，
+		// 只能靠盒子自己报"我的敌人死了没"。全部打死才算结束。
+		if (WatchedSpawnBoxes.Num() > 0)
+		{
+			bool bAllBoxesCleared = true;
+			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : WatchedSpawnBoxes)
+			{
+				if (!IsValid(Box))
+				{
+					bAllBoxesCleared = false;
+					continue;
+				}
+
+				// 没触发过（Boss 还没刷出来）不算打完
+				if (!Box->HasTriggered() || !Box->IsEnemyDefeated())
+				{
+					bAllBoxesCleared = false;
+					break;
+				}
+			}
+
+			if (bAllBoxesCleared)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[音乐控制] 所有刷怪盒的 Boss 已被击败，结束战斗音乐"));
+				EndBattleMusic();
+			}
+			return;
+		}
+
+		// ---- 2. 没配刷怪盒：按存档点的 Boss 列表判断 ----
 		// 所有触发过的存档点，只要有一处 Boss 还活着就继续战斗。
 		// （一关多个 Boss 房时，打完一个不该让另一个也静音）
 		bool bAnyBossAlive = false;
