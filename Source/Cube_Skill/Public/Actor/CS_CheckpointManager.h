@@ -7,6 +7,7 @@
 #include "CS_CheckpointManager.generated.h"
 
 class ACS_EnemyCharacter;
+struct FCSCheckpointData;
 
 /**
  * 死亡与复活管理器
@@ -22,7 +23,9 @@ class ACS_EnemyCharacter;
  *   本类只负责流程，不持有具体敌人配置。
  *
  * 摆放方式：
- *   每张关卡里放一个即可，不需要额外配参数。
+ *   每张关卡里放一个即可，本类不需要额外配参数。
+ *   复活落点不在这里配——它来自每个读档点（ACS_Checkpoint）上的复活锚点，
+ *   本类只负责"按读档点名字找回那个锚点，再把玩家放过去"。
  */
 UCLASS()
 class CUBE_SKILL_API ACS_CheckpointManager : public AActor
@@ -58,6 +61,22 @@ protected:
 	/** 黑屏完全变黑后执行真正的复位 */
 	void ExecuteRespawn();
 
+	/**
+	 * 按名字找回读档点，读它复活锚点的实时世界变换
+	 *
+	 * 只按名字找、不存 Actor 指针：死亡重载关卡后旧指针全部失效。
+	 * 返回 false 表示这一关里找不到同名读档点（例如换了关卡），调用方退回存档坐标。
+	 */
+	bool TryGetCheckpointAnchorTransform(FName CheckpointName, FTransform& OutAnchorTM) const;
+
+	/**
+	 * 结算复活落点（角色胶囊中心的世界变换）
+	 *
+	 * 锚点标的是"脚底"，这里要抬一个胶囊半高才是角色中心；
+	 * 找不到读档点 / 旧存档没记录读档点时才退回存档瞬间记录的坐标。
+	 */
+	FTransform ResolveRespawnTransform(const FCSCheckpointData& Data) const;
+
 	/** 把指定敌人复位到初始位置与满血 */
 	void ResetEnemies();
 
@@ -69,6 +88,15 @@ protected:
 	 *       规则本身在 ACS_EnemyTriggerBox::ResetForRespawn 里，这里只负责挨个通知。
 	 */
 	void ResetTriggerBoxes();
+
+	/**
+	 * 按刷怪盒配置的敌人类型清场
+	 *
+	 * 玩家一死就调用：把场景里所有"类型等于某个刷怪盒配置类"的敌人全部销毁。
+	 * 这些敌人本来就由各自的盒子负责刷，销毁后盒子会重新武装，
+	 * 玩家再次进盒才会重新生成 —— 不会在复活时被读档点/兜底名单原样重建。
+	 */
+	void DestroyEnemiesSelectedByTriggerBoxes();
 
 	/** 绑定玩家血量组件 */
 	void BindPlayer();

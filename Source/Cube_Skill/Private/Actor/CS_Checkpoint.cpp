@@ -4,6 +4,7 @@
 #include "Actor/CS_Checkpoint.h"
 
 #include "Components/BoxComponent.h"
+#include "Components/ArrowComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Characters/CS_EnemyCharacter.h"
@@ -48,6 +49,16 @@ ACS_Checkpoint::ACS_Checkpoint()
 	{
 		IndicatorMesh->SetStaticMesh(RingMesh.Object);
 	}
+
+	// 复活锚点：标"玩家脚底站哪、朝哪"，复活管理器按它的世界变换放玩家。
+	// 默认压在触发盒底面（盒半高 100），所以摆在平地上时箭头正好落地——
+	// 这样策划不用自己算"胶囊半高"，拖到地面就是对的落点。
+	RespawnAnchor = CreateDefaultSubobject<UArrowComponent>(TEXT("RespawnAnchor"));
+	RespawnAnchor->SetupAttachment(TriggerBox);
+	RespawnAnchor->SetRelativeLocation(FVector(0.f, 0.f, -100.f));
+	RespawnAnchor->ArrowColor = FColor(80, 200, 255);
+	RespawnAnchor->ArrowSize = 1.2f;
+	RespawnAnchor->SetHiddenInGame(true);
 }
 
 
@@ -233,6 +244,19 @@ void ACS_Checkpoint::HandleHealInput()
 }
 
 
+FTransform ACS_Checkpoint::GetRespawnTransform() const
+{
+	// 有锚点就用锚点（策划在关卡里拖的那个），没有则退回 Actor 自身，
+	// 避免异常情况下把玩家送到世界原点。
+	if (RespawnAnchor)
+	{
+		return RespawnAnchor->GetComponentTransform();
+	}
+
+	return GetActorTransform();
+}
+
+
 void ACS_Checkpoint::ActivateFromPlayer(AActor* PlayerActor)
 {
 	APawn* Pawn = Cast<APawn>(PlayerActor);
@@ -251,6 +275,10 @@ void ACS_Checkpoint::ActivateFromPlayer(AActor* PlayerActor)
 	FCSCheckpointData Data;
 	Data.PlayerLocation = Pawn->GetActorLocation();
 	Data.PlayerRotation = Pawn->GetActorRotation();
+
+	// 记录是哪个读档点存的档：复活时按名字找回它，读复活锚点的实时位置。
+	// 这样策划在编辑器里挪了锚点立即生效，不用让玩家重新踩一次触发盒。
+	Data.CheckpointActorName = GetFName();
 
 	if (UCS_HealthComponent* Health = Pawn->FindComponentByClass<UCS_HealthComponent>())
 	{
@@ -277,10 +305,23 @@ void ACS_Checkpoint::ActivateFromPlayer(AActor* PlayerActor)
 
 		for (AActor* Actor : FoundEnemies)
 		{
-			EnemiesToReset.AddUnique(Cast<ACS_EnemyCharacter>(Actor));
+			ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Actor);
+			if (!IsValid(Enemy))
+			{
+				continue;
+			}
+
+			// 刷怪盒临时生成的敌人不进读档名单：进了就会在复活时被原样刷回来，
+			// 而刷怪盒也已复位准备重刷，同一位置会出现两只。
+			if (Enemy->IsSpawnedByTriggerBox())
+			{
+				continue;
+			}
+
+			EnemiesToReset.AddUnique(Enemy);
 		}
 
-		UE_LOG(LogTemp, Log, TEXT("[读档点] 自动收集到 %d 个敌人"), FoundEnemies.Num());
+		UE_LOG(LogTemp, Log, TEXT("[读档点] 自动收集到 %d 个敌人（已排除刷怪盒临时怪）"), EnemiesToReset.Num());
 	}
 
 	for (const TObjectPtr<ACS_EnemyCharacter>& Enemy : EnemiesToReset)

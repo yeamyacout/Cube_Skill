@@ -209,6 +209,13 @@ void ACS_EnemyTriggerBox::SpawnEnemyNow()
 	SpawnedEnemy = Enemy;
 
 	/*
+	 * 打上"来自刷怪盒"的标记。
+	 * 必须在 EnsureEnemyAI 之前/之后都行，但一定不能靠 Owner 事后反推 ——
+	 * 紧接着的 SpawnDefaultController 会把 Owner 换成 AIController。
+	 */
+	Enemy->MarkSpawnedByTriggerBox();
+
+	/*
 	 * 绑定死亡事件 —— 这是唯一可靠的"击败"判定点。
 	 *
 	 * 不能等复活时再查：UCS_HealthComponent 死亡后不销毁 Actor（尸体还在，
@@ -252,6 +259,12 @@ void ACS_EnemyTriggerBox::UnbindEnemyDeath()
 	{
 		Health->OnDeath.RemoveDynamic(this, &ACS_EnemyTriggerBox::HandleSpawnedEnemyDeath);
 	}
+}
+
+void ACS_EnemyTriggerBox::ForgetSpawnedEnemy()
+{
+	UnbindEnemyDeath();
+	SpawnedEnemy = nullptr;
 }
 
 void ACS_EnemyTriggerBox::ResetForRespawn()
