@@ -317,9 +317,15 @@ void ACS_FireSprayTrap::ApplySprayDamage()
 	TArray<FOverlapResult> Overlaps;
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_FireSprayTrap), false, this);
 
+	// 同时查 Pawn 和 Enemy 通道：敌人胶囊的 Object Type 改成了自定义 Enemy 通道，
+	// 只查 ECC_Pawn 会完全漏掉敌人。
+	FCollisionObjectQueryParams QueryTypes;
+	QueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	QueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
+
 	if (!World->OverlapMultiByObjectType(
 		Overlaps, BoxLocation, BoxRotation,
-		FCollisionObjectQueryParams(ECC_Pawn),
+		FCollisionObjectQueryParams(QueryTypes),
 		FCollisionShape::MakeBox(BoxExtent), QueryParams))
 	{
 		return;
