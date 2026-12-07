@@ -26,9 +26,12 @@
 #include "Engine/Engine.h"
 #include "UObject/UObjectIterator.h"
 #include "UI/CS_PauseMenuWidget.h"
+#include "UI/CS_HelpWidget.h"
+#include "UI/CS_VictoryWidget.h"
 #include "Player/CS_GameInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "Framework/Application/SlateApplication.h"
+#include "TimerManager.h"
 
 namespace
 {
@@ -155,11 +158,15 @@ void ACS_PlayerController::SetupInputComponent()
 		EnhancedInputComponent->BindAction(FlipForwardAction, ETriggerEvent::Started, this, &ACS_PlayerController::FlipForward);
 	}
 
-	// 调试键：G/H/J/B/L/U/I/O/P，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
+	// 调试键：G/H/J/B/L/U/I/O，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
+	// P 已经从调试键让给"帮助界面"，能力状态打印改到分号
 	BindAbilityDebugKeys(InputComponent);
 
 	// ---------- 暂停键（ESC） ----------
 	SetupPauseInput(EnhancedInputComponent);
+
+	// ---------- 帮助键（P） ----------
+	SetupHelpInput(EnhancedInputComponent);
 }
 
 
@@ -356,7 +363,7 @@ UCS_AbilityCollectionComponent* ACS_PlayerController::GetAbilityCollection() con
 }
 
 
-// ==================== 调试键（G/H/J/B/L/U/I/O/P） ====================
+// ==================== 调试键（G/H/J/B/L/U/I/O/;） ====================
 
 void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponent)
 {
@@ -365,8 +372,8 @@ void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponen
 		return;
 	}
 
-	// 调试键：G/H/J 解锁 1/2/3，B 全解锁，L 重置，U/I/O 预览旋转，P 打印状态
-	// 注意：K 已被上面的"手动杀死玩家"占用，这里的键位不能再碰 K
+	// 调试键：G/H/J 解锁 1/2/3，B 全解锁，L 重置，U/I/O 预览旋转，分号打印状态
+	// 注意：K 已被上面的"手动杀死玩家"占用，P 已被帮助界面占用，这两个键不能再碰
 	InInputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::J, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
@@ -375,13 +382,13 @@ void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponen
 	InInputComponent->BindKey(EKeys::U, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::I, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::P, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
+	InInputComponent->BindKey(EKeys::Semicolon, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 }
 
 
 void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
 {
-	// 右手区块：G/H/J 解锁单个槽，K 全解锁，L 重置；U/I/O 只转 UI，P 打印状态
+	// 右手区块：G/H/J 解锁单个槽，B 全解锁，L 重置；U/I/O 只转 UI，分号打印状态
 	if (Key == EKeys::G)
 	{
 		DebugUnlockAbilitySlot(0);
@@ -414,7 +421,7 @@ void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
 	{
 		DebugPreviewAbilitySlot(2);
 	}
-	else if (Key == EKeys::P)
+	else if (Key == EKeys::Semicolon)
 	{
 		DebugPrintAbilityState();
 	}
@@ -900,6 +907,17 @@ void ACS_PlayerController::BeginPlay()
 		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(
 			this, &ACS_PlayerController::HandleAppActivationChanged);
 	}
+
+	// 主菜单点「开始游戏」时置位的自动弹出请求：进关后自动打开帮助。
+	// 延后一帧执行：新关卡的 Actor BeginPlay / 检查点复位要先跑完，
+	// 一进关就 SetGamePaused 会把它们的初始化流程冻在半路。
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->ConsumePendingHelpPopup())
+		{
+			GetWorldTimerManager().SetTimerForNextTick(this, &ACS_PlayerController::OpenPendingHelpUI);
+		}
+	}
 }
 
 void ACS_PlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
@@ -921,7 +939,7 @@ void ACS_PlayerController::HandleAppActivationChanged(const bool bIsActive)
 		return;
 	}
 
-	if (!IsLocalController() || IsPauseMenuOpen())
+	if (!IsLocalController() || IsPauseMenuOpen() || IsHelpUIOpen() || IsVictoryUIOpen())
 	{
 		return;
 	}
@@ -1030,6 +1048,14 @@ void ACS_PlayerController::OpenPauseMenu()
 		return;
 	}
 
+	// 帮助界面开着时不叠暂停菜单：两套界面共用同一个"世界已暂停"状态，
+	// 叠在一起后关掉其中一个就会把世界放开，另一个还留在屏幕上。
+	// 想暂停就先按 P 关掉帮助。
+	if (IsHelpUIOpen() || IsVictoryUIOpen())
+	{
+		return;
+	}
+
 	// 切地图期间不许暂停：加载界面靠世界计时器轮询进度，
 	// 世界一停加载就永远走不完
 	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
@@ -1112,6 +1138,19 @@ void ACS_PlayerController::RequestReturnToMainMenu()
 	{
 		PauseMenuWidget->RemoveFromParent();
 	}
+
+	// 胜利界面也从这里进来（按钮直接转发到本函数），
+	// 不摘掉的话切关前它会一直挂在视口上
+	if (IsValid(VictoryWidget))
+	{
+		VictoryWidget->RemoveFromParent();
+	}
+
+	if (IsValid(HelpWidget))
+	{
+		HelpWidget->RemoveFromParent();
+	}
+
 	ApplyPauseInputMode(false);
 
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
@@ -1135,7 +1174,12 @@ void ACS_PlayerController::RequestReturnToMainMenu()
 
 void ACS_PlayerController::ApplyPauseInputMode(bool bMenuOpen)
 {
-	if (bMenuOpen)
+	ApplyMenuInputMode(bMenuOpen, bMenuOpen ? PauseMenuWidget.Get() : nullptr);
+}
+
+void ACS_PlayerController::ApplyMenuInputMode(bool bOpen, UUserWidget* FocusWidget)
+{
+	if (bOpen)
 	{
 		/*
 		 * 用 GameAndUI 而不是 UIOnly。
@@ -1146,9 +1190,9 @@ void ACS_PlayerController::ApplyPauseInputMode(bool bMenuOpen)
 		 * （和主菜单那个 bug 同源）。
 		 */
 		FInputModeGameAndUI Mode;
-		if (IsValid(PauseMenuWidget))
+		if (FocusWidget)
 		{
-			Mode.SetWidgetToFocus(PauseMenuWidget->TakeWidget());
+			Mode.SetWidgetToFocus(FocusWidget->TakeWidget());
 		}
 		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
 		Mode.SetHideCursorDuringCapture(false);
@@ -1156,10 +1200,10 @@ void ACS_PlayerController::ApplyPauseInputMode(bool bMenuOpen)
 
 		SetShowMouseCursor(true);
 
-		if (IsValid(PauseMenuWidget) && PauseMenuWidget->IsFocusable())
+		if (FocusWidget && FocusWidget->IsFocusable())
 		{
 			// 让界面拿到键盘焦点，以后加手柄导航 / 快捷键都能用
-			PauseMenuWidget->SetKeyboardFocus();
+			FocusWidget->SetKeyboardFocus();
 		}
 	}
 	else
@@ -1168,4 +1212,285 @@ void ACS_PlayerController::ApplyPauseInputMode(bool bMenuOpen)
 		SetInputMode(FInputModeGameOnly());
 		SetShowMouseCursor(false);
 	}
+}
+
+
+// ============================================================
+//  帮助界面（P）
+// ============================================================
+
+void ACS_PlayerController::SetupHelpInput(UEnhancedInputComponent* EnhancedInputComponent)
+{
+	// 蓝图没配就按约定路径兜底
+	if (!IsValid(HelpAction))
+	{
+		HelpAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Player/Input/IA_Help.IA_Help"));
+	}
+
+	if (!IsValid(HelpAction))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerController] 找不到 IA_Help（/Game/Player/Input/IA_Help），P 键不会生效"));
+		return;
+	}
+
+	if (!IsValid(EnhancedInputComponent))
+	{
+		return;
+	}
+
+	/*
+	 * 防呆：帮助键必须在暂停状态下仍然能触发。
+	 *
+	 * EnhancedPlayerInput.cpp 里：
+	 *   if (bGamePaused && !Action->bTriggerWhenPaused) { TriggerState = ETriggerState::None; }
+	 * 打开帮助时世界已经暂停，一旦漏勾这个开关，再按 P 会被引擎直接丢弃，
+	 * 玩家就锁死在帮助界面里了。这里在运行时兜底改一次（只改内存实例，不动磁盘资产）。
+	 */
+	if (!HelpAction->bTriggerWhenPaused)
+	{
+		HelpAction->bTriggerWhenPaused = true;
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerController] IA_Help 的 bTriggerWhenPaused 为 false，已在运行时强制打开；"
+				 "请到编辑器里把这个勾选框保存下来"));
+	}
+
+	// 光有 Action 不够，必须真的挂在某个 IMC 上 Enhanced Input 才会派发
+	bool bHasMapping = false;
+	for (UInputMappingContext* IMC : InputMappingContexts)
+	{
+		if (IsValid(IMC) && IMC->HasMappingForInputAction(HelpAction))
+		{
+			bHasMapping = true;
+			break;
+		}
+	}
+
+	if (!bHasMapping)
+	{
+		// 只走 IA、没有原生兜底，所以这里必须把原因喊出来：
+		// 否则"按 P 没反应"只能靠猜
+		UE_LOG(LogTemp, Warning,
+			TEXT("[CS_PlayerController] IA_Help 没有映射到任何 IMC（请检查 IMC_Move 里的 P -> IA_Help）"));
+		return;
+	}
+
+	// Started：按下的瞬间派发一次，和 IA_Pause 一致；Triggered 按住期间会每帧触发
+	EnhancedInputComponent->BindAction(
+		HelpAction, ETriggerEvent::Started, this, &ACS_PlayerController::HandleHelpAction);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] P 帮助键已通过 Enhanced Input 注册"));
+}
+
+void ACS_PlayerController::HandleHelpAction()
+{
+	ToggleHelpUI();
+}
+
+bool ACS_PlayerController::IsHelpUIOpen() const
+{
+	return IsValid(HelpWidget) && HelpWidget->IsInViewport();
+}
+
+void ACS_PlayerController::ToggleHelpUI()
+{
+	if (IsHelpUIOpen())
+	{
+		CloseHelpUI();
+	}
+	else
+	{
+		OpenHelpUI();
+	}
+}
+
+void ACS_PlayerController::OpenHelpUI()
+{
+	if (!IsLocalController() || IsHelpUIOpen())
+	{
+		return;
+	}
+
+	// 暂停菜单开着时不叠帮助界面：两套界面共享同一个"世界已暂停"状态，
+	// 关掉其中一个就会把世界放开，另一个还挂在屏幕上。
+	if (IsPauseMenuOpen() || IsVictoryUIOpen())
+	{
+		return;
+	}
+
+	// 切地图期间不许暂停：加载界面靠世界计时器轮询进度，世界一停加载就永远走不完
+	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->IsTravelling())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 正在加载关卡，忽略帮助界面请求"));
+			return;
+		}
+	}
+
+	if (!IsValid(HelpWidget))
+	{
+		// 没配 HelpWidgetClass 就退回纯 C++ 控件：这条路径不需要任何 WBP 资产，
+		// 功能零配置就能用；想换皮肤就在 BP 里指定 WBP 子类。
+		UClass* WidgetClass = IsValid(HelpWidgetClass) ? HelpWidgetClass.Get() : UCS_HelpWidget::StaticClass();
+
+		HelpWidget = CreateWidget<UCS_HelpWidget>(this, WidgetClass);
+
+		// 必须在 AddToViewport 之前设置：Slate 控件是在这一步创建的，
+		// 之后改 bIsFocusable 不会再生效（和暂停界面同一个坑）
+		if (IsValid(HelpWidget))
+		{
+			HelpWidget->SetIsFocusable(true);
+		}
+	}
+
+	if (!IsValid(HelpWidget))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[CS_PlayerController] 帮助界面创建失败"));
+		return;
+	}
+
+	// ZOrder 取 90：低于暂停菜单（100），高于 HUD（0-9）
+	HelpWidget->AddToViewport(90);
+
+	ApplyMenuInputMode(true, HelpWidget);
+
+	// 放到最后才暂停：保证界面已挂上、输入模式已切好，
+	// 不会出现"世界冻住了但界面还点不动"的一帧
+	UGameplayStatics::SetGamePaused(this, true);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 帮助界面已打开，世界已暂停"));
+}
+
+void ACS_PlayerController::CloseHelpUI()
+{
+	// 先解暂停，再收界面：中途任何一步出问题也不会把世界一直冻着
+	UGameplayStatics::SetGamePaused(this, false);
+
+	if (IsValid(HelpWidget))
+	{
+		HelpWidget->RemoveFromParent();
+	}
+
+	// 正常情况下打开帮助时暂停菜单是关着的，这里仍按实际状态收尾，
+	// 避免以后改动顺序时留下"界面没了但鼠标还在 / 输入模式还卡在 UI"的状态
+	if (IsPauseMenuOpen())
+	{
+		ApplyMenuInputMode(true, PauseMenuWidget.Get());
+	}
+	else
+	{
+		ApplyMenuInputMode(false, nullptr);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 帮助界面已关闭，世界已恢复"));
+}
+
+// ============================================================
+//  胜利界面
+// ============================================================
+
+bool ACS_PlayerController::IsVictoryUIOpen() const
+{
+	return IsValid(VictoryWidget) && VictoryWidget->IsInViewport();
+}
+
+bool ACS_PlayerController::ShowVictoryUI(const FText& InMessage)
+{
+	// 只在本地控制端弹：胜利界面是纯客户端表现，服务器上不需要视口
+	if (!IsLocalController() || IsVictoryUIOpen())
+	{
+		return false;
+	}
+
+	// 正在切关/加载时不弹：此时屏幕已经被加载界面占着，
+	// 再塞一个界面进去会被黑屏挡住，而且切走时容易留下残影
+	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->IsTravelling())
+		{
+			return false;
+		}
+	}
+
+	/*
+	 * 三套界面共用同一个"世界已暂停"状态，不能叠。
+	 * 胜利是终结状态，优先级最高：先收掉暂停菜单 / 帮助界面再弹，
+	 * 而不是把这次触发丢掉（丢掉的话方块已经标记过触发，玩家就再也通不了关）。
+	 */
+	if (IsPauseMenuOpen())
+	{
+		ClosePauseMenu();
+	}
+	if (IsHelpUIOpen())
+	{
+		CloseHelpUI();
+	}
+
+	if (!IsValid(VictoryWidget))
+	{
+		// 没配 WBP 就用纯 C++ 控件：零资产也能跑通整个通关流程
+		UClass* WidgetClass = IsValid(VictoryWidgetClass)
+			? VictoryWidgetClass.Get()
+			: UCS_VictoryWidget::StaticClass();
+
+		VictoryWidget = CreateWidget<UCS_VictoryWidget>(this, WidgetClass);
+		if (IsValid(VictoryWidget))
+		{
+			VictoryWidget->SetIsFocusable(true);
+		}
+	}
+
+	if (!IsValid(VictoryWidget))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[CS_PlayerController] 胜利界面创建失败（检查 VictoryWidgetClass）"));
+		return false;
+	}
+
+	// 先设文案再入视口：纯 C++ 控件的布局是在 NativeConstruct（入视口时）搭的，
+	// 文案先存下来，Construct 里会一并应用
+	VictoryWidget->SetMessageText(InMessage);
+	VictoryWidget->AddToViewport(95);
+
+	// 和暂停菜单同一套输入模式：GameAndUI + 显示鼠标，
+	// 这样按钮点得到，同时不会像 UIOnly 那样把输入整段掐掉
+	ApplyMenuInputMode(true, VictoryWidget);
+
+	// 界面弹出时冻结世界，符合"通关结算"的表现
+	UGameplayStatics::SetGamePaused(this, true);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 胜利界面已打开，世界已暂停"));
+	return true;
+}
+
+void ACS_PlayerController::HideVictoryUI()
+{
+	// 先解暂停，再收界面：中途任何一步出问题也不会把世界一直冻着
+	UGameplayStatics::SetGamePaused(this, false);
+
+	if (IsValid(VictoryWidget))
+	{
+		VictoryWidget->RemoveFromParent();
+	}
+
+	// 按实际状态收尾，避免留下"界面没了但鼠标还在 / 输入模式还卡在 UI"
+	if (IsPauseMenuOpen())
+	{
+		ApplyMenuInputMode(true, PauseMenuWidget.Get());
+	}
+	else if (IsHelpUIOpen())
+	{
+		ApplyMenuInputMode(true, HelpWidget.Get());
+	}
+	else
+	{
+		ApplyMenuInputMode(false, nullptr);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 胜利界面已关闭，世界已恢复"));
+}
+
+void ACS_PlayerController::OpenPendingHelpUI()
+{
+	OpenHelpUI();
 }
