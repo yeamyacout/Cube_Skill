@@ -569,11 +569,16 @@ bool ACS_LightningCubeProjectile::ExecuteTeleport()
 			const FVector CheckLocation = FromLocation + DashDirection * AlongDist;
 
 			Overlaps.Reset();
+
+	// 同时查 Pawn 与 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams EnemyQueryTypes;
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
 			const bool bFound = World->OverlapMultiByObjectType(
 				Overlaps,
 				CheckLocation,
 				FQuat::Identity,
-				FCollisionObjectQueryParams(ECC_Pawn),
+				FCollisionObjectQueryParams(EnemyQueryTypes),
 				PathShape,
 				QueryParams);
 

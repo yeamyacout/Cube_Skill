@@ -319,11 +319,16 @@ void ACS_FlameTongue::CollectTargets(TSet<AActor*>& OutTargets) const
 	const FCollisionShape Shape = FCollisionShape::MakeCapsule(Radius, HalfHeight);
 
 	TArray<FOverlapResult> Overlaps;
+
+	// 同时查 Pawn 与 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams EnemyQueryTypes;
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
 	const bool bFound = World->OverlapMultiByObjectType(
 		Overlaps,
 		Capsule->GetComponentLocation(),
 		Capsule->GetComponentQuat(),
-		FCollisionObjectQueryParams(ECC_Pawn),
+		FCollisionObjectQueryParams(EnemyQueryTypes),
 		Shape,
 		QueryParams);
 
