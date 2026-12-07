@@ -25,6 +25,10 @@
 #include "Engine/DamageEvents.h"
 #include "Engine/Engine.h"
 #include "UObject/UObjectIterator.h"
+#include "UI/CS_PauseMenuWidget.h"
+#include "Player/CS_GameInstance.h"
+#include "Kismet/GameplayStatics.h"
+#include "Framework/Application/SlateApplication.h"
 
 namespace
 {
@@ -59,6 +63,33 @@ namespace
 
 		return nullptr;
 	}
+}
+
+void ACS_PlayerController::OnPossess(APawn* InPawn)
+{
+	Super::OnPossess(InPawn);
+
+	// 只对本机控制器生效：输入模式是视口（Slate）层的东西，服务器端没有意义。
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	// 主菜单在 CS_MainMenuPlayerController::CreateMenuWidget 里调过
+	// SetInputMode(FInputModeUIOnly)。它的 ApplyInputMode 除了给 UI 焦点，
+	// 还会把 GameViewportClient 的 bIgnoreInput 置为 true。
+	//
+	// bIgnoreInput 只有 FInputModeGameOnly / FInputModeGameAndUI 才会清掉，
+	// 而 GameViewportClient 由 GameInstance 持有，OpenLevel 换关卡时不会重建。
+	// 结果就是从主菜单进关卡后，UGameViewportClient::InputKey 会在
+	// 把事件交给 Enhanced Input 之前直接 return —— 键盘、鼠标、手柄全部失效。
+	//
+	// 所以在每次夺舍时显式切回 GameOnly，把标记复位。
+	// 放在 OnPossess 而不是 BeginPlay：复活重建 Pawn 时也会走这里。
+	SetInputMode(FInputModeGameOnly());
+	SetShowMouseCursor(false);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 输入模式已复位为 GameOnly（清除主菜单的 UIOnly）"));
 }
 
 void ACS_PlayerController::SetupInputComponent()
@@ -127,7 +158,8 @@ void ACS_PlayerController::SetupInputComponent()
 	// 调试键：G/H/J/B/L/U/I/O/P，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
 	BindAbilityDebugKeys(InputComponent);
 
-
+	// ---------- 暂停键（ESC） ----------
+	SetupPauseInput(EnhancedInputComponent);
 }
 
 
@@ -844,5 +876,296 @@ void ACS_PlayerController::FlipForward()
 	if (UCS_CubeRotationComponent* CubeRotation = GetCubeRotation())
 	{
 		CubeRotation->FlipForward();
+	}
+}
+
+
+// ============================================================
+//  暂停界面
+// ============================================================
+
+void ACS_PlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	if (!IsLocalController())
+	{
+		return;
+	}
+
+	// 切出去（alt+tab / 点回编辑器）时自动暂停。
+	// 用 Slate 的激活状态而不是窗口焦点事件：它在独立进程和打包后同样有效。
+	if (bPauseOnFocusLost)
+	{
+		FSlateApplication::Get().OnApplicationActivationStateChanged().AddUObject(
+			this, &ACS_PlayerController::HandleAppActivationChanged);
+	}
+}
+
+void ACS_PlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+	// 必须注销：委托是全局单例持有的，不摘掉会在换关卡后留下野指针
+	if (FSlateApplication::IsInitialized())
+	{
+		FSlateApplication::Get().OnApplicationActivationStateChanged().RemoveAll(this);
+	}
+
+	Super::EndPlay(EndPlayReason);
+}
+
+void ACS_PlayerController::HandleAppActivationChanged(const bool bIsActive)
+{
+	// 只处理"切出去"，切回来不自动恢复——由玩家自己点继续游戏，避免误操作
+	if (bIsActive || !bPauseOnFocusLost)
+	{
+		return;
+	}
+
+	if (!IsLocalController() || IsPauseMenuOpen())
+	{
+		return;
+	}
+
+	OpenPauseMenu();
+}
+
+void ACS_PlayerController::SetupPauseInput(UEnhancedInputComponent* EnhancedInputComponent)
+{
+	// 蓝图没配就按约定路径兜底
+	if (!IsValid(PauseAction))
+	{
+		PauseAction = LoadObject<UInputAction>(nullptr, TEXT("/Game/Player/Input/IA_Pause.IA_Pause"));
+	}
+
+	bool bBoundByEnhancedInput = false;
+
+	if (IsValid(PauseAction) && IsValid(EnhancedInputComponent))
+	{
+		/*
+		 * 防呆：暂停键必须在暂停状态下仍然能触发。
+		 *
+		 * EnhancedPlayerInput.cpp 里：
+		 *   if (bGamePaused && !Action->bTriggerWhenPaused) { TriggerState = ETriggerState::None; }
+		 * 一旦漏勾这个开关，玩家打开暂停菜单后就再也按不出 ESC，只能强退。
+		 * 这里在运行时兜底改一次（只改内存实例，不动磁盘资产）。
+		 */
+		if (!PauseAction->bTriggerWhenPaused)
+		{
+			PauseAction->bTriggerWhenPaused = true;
+			UE_LOG(LogTemp, Warning,
+				TEXT("[CS_PlayerController] IA_Pause 的 bTriggerWhenPaused 为 false，已在运行时强制打开；"
+					 "请到编辑器里把这个勾选框保存下来"));
+		}
+
+		// 光有 Action 不够，必须真的挂在某个 IMC 上 Enhanced Input 才会派发
+		bool bHasMapping = false;
+		for (UInputMappingContext* IMC : InputMappingContexts)
+		{
+			if (IsValid(IMC) && IMC->HasMappingForInputAction(PauseAction))
+			{
+				bHasMapping = true;
+				break;
+			}
+		}
+
+		if (bHasMapping)
+		{
+			EnhancedInputComponent->BindAction(
+				PauseAction, ETriggerEvent::Started, this, &ACS_PlayerController::HandlePauseAction);
+			bBoundByEnhancedInput = true;
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] ESC 暂停键已通过 Enhanced Input 注册"));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning,
+				TEXT("[CS_PlayerController] IA_Pause 没有映射到任何 IMC_Move，暂停键改用原生绑定兜底"));
+		}
+	}
+
+	/*
+	 * 兜底：原生键绑定。
+	 *
+	 * FInputBinding::bExecuteWhenPaused 默认是 false，必须手动打开，
+	 * 否则"暂停之后再按 ESC"收不到——玩家会被锁死在暂停界面里。
+	 */
+	if (!bBoundByEnhancedInput)
+	{
+		if (UInputComponent* RawInput = InputComponent)
+		{
+			FInputKeyBinding& Binding =
+				RawInput->BindKey(EKeys::Escape, IE_Pressed, this, &ACS_PlayerController::HandlePauseAction);
+			Binding.bExecuteWhenPaused = true;
+
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] ESC 暂停键已通过原生绑定注册（bExecuteWhenPaused=true）"));
+		}
+	}
+}
+
+void ACS_PlayerController::HandlePauseAction()
+{
+	TogglePauseMenu();
+}
+
+bool ACS_PlayerController::IsPauseMenuOpen() const
+{
+	return IsValid(PauseMenuWidget) && PauseMenuWidget->IsInViewport();
+}
+
+void ACS_PlayerController::TogglePauseMenu()
+{
+	if (IsPauseMenuOpen())
+	{
+		ClosePauseMenu();
+	}
+	else
+	{
+		OpenPauseMenu();
+	}
+}
+
+void ACS_PlayerController::OpenPauseMenu()
+{
+	if (!IsLocalController() || IsPauseMenuOpen())
+	{
+		return;
+	}
+
+	// 切地图期间不许暂停：加载界面靠世界计时器轮询进度，
+	// 世界一停加载就永远走不完
+	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->IsTravelling())
+		{
+			UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 正在加载关卡，忽略暂停请求"));
+			return;
+		}
+	}
+
+	if (!PauseMenuWidgetClass)
+	{
+		UE_LOG(LogTemp, Error,
+			TEXT("[CS_PlayerController] PauseMenuWidgetClass 未配置，无法打开暂停界面（请在 BP_PlayerController 里指定 WBP_PauseMenu）"));
+		return;
+	}
+
+	if (!IsValid(PauseMenuWidget))
+	{
+		PauseMenuWidget = CreateWidget<UCS_PauseMenuWidget>(this, PauseMenuWidgetClass);
+
+		// 必须在 AddToViewport 之前设置：Slate 控件是在这一步创建的，
+		// 之后改 bIsFocusable 不会再生效
+		if (IsValid(PauseMenuWidget))
+		{
+			PauseMenuWidget->SetIsFocusable(true);
+		}
+	}
+
+	if (!IsValid(PauseMenuWidget))
+	{
+		return;
+	}
+
+	PauseMenuWidget->RefreshMenu();
+	PauseMenuWidget->AddToViewport(100);
+
+	ApplyPauseInputMode(true);
+
+	// 放到最后才暂停：保证界面已挂上、输入模式已切好，
+	// 不会出现"世界冻住了但按钮还点不动"的一帧
+	UGameplayStatics::SetGamePaused(this, true);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 暂停界面已打开，世界已暂停"));
+}
+
+void ACS_PlayerController::ClosePauseMenu()
+{
+	// 先解暂停，再收界面：中途任何一步出问题也不会把世界一直冻着
+	UGameplayStatics::SetGamePaused(this, false);
+
+	if (IsValid(PauseMenuWidget))
+	{
+		PauseMenuWidget->RemoveFromParent();
+	}
+
+	ApplyPauseInputMode(false);
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 暂停界面已关闭，世界已恢复"));
+}
+
+void ACS_PlayerController::RequestResume()
+{
+	ClosePauseMenu();
+}
+
+void ACS_PlayerController::RequestReturnToMainMenu()
+{
+	/*
+	 * 顺序不能换：必须先解除暂停。
+	 *
+	 * 暂停时 UWorld::Tick 走 LEVELTICK_PauseTick 分支，世界计时器停摆，
+	 * 而加载界面正是靠 World->GetTimerManager() 轮询预加载进度的。
+	 * 先切地图的话进度永远到不了 100%，玩家会卡在黑屏加载界面。
+	 */
+	UGameplayStatics::SetGamePaused(this, false);
+
+	if (IsValid(PauseMenuWidget))
+	{
+		PauseMenuWidget->RemoveFromParent();
+	}
+	ApplyPauseInputMode(false);
+
+	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+	if (IsValid(GI))
+	{
+		// 「回到主界面」按放弃存档处理：进度、敌人状态、读档点全部清掉
+		GI->ClearPlayerState();
+		GI->ClearLevelEnemyInitStates();
+		GI->ClearKilledEnemies();
+		GI->ClearCheckpoint();
+
+		GI->TravelToLevel(MainMenuLevelName);
+	}
+	else
+	{
+		UGameplayStatics::OpenLevel(this, FName(*MainMenuLevelName));
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 已回到主界面：%s（进度已清空）"), *MainMenuLevelName);
+}
+
+void ACS_PlayerController::ApplyPauseInputMode(bool bMenuOpen)
+{
+	if (bMenuOpen)
+	{
+		/*
+		 * 用 GameAndUI 而不是 UIOnly。
+		 *
+		 * FInputModeUIOnly 会调用 GameViewportClient.SetIgnoreInput(true)，
+		 * 而这个标记只有 GameOnly / GameAndUI 会清掉。GameViewportClient 挂在
+		 * GameInstance 上不随关卡重建，一旦漏恢复，退出暂停后角色会完全不能动
+		 * （和主菜单那个 bug 同源）。
+		 */
+		FInputModeGameAndUI Mode;
+		if (IsValid(PauseMenuWidget))
+		{
+			Mode.SetWidgetToFocus(PauseMenuWidget->TakeWidget());
+		}
+		Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+		Mode.SetHideCursorDuringCapture(false);
+		SetInputMode(Mode);
+
+		SetShowMouseCursor(true);
+
+		if (IsValid(PauseMenuWidget) && PauseMenuWidget->IsFocusable())
+		{
+			// 让界面拿到键盘焦点，以后加手柄导航 / 快捷键都能用
+			PauseMenuWidget->SetKeyboardFocus();
+		}
+	}
+	else
+	{
+		// 恢复成纯游戏输入，同时清掉可能残留的 bIgnoreInput
+		SetInputMode(FInputModeGameOnly());
+		SetShowMouseCursor(false);
 	}
 }

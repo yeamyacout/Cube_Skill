@@ -2,6 +2,7 @@
 
 #include "Actor/CS_NatureRootZone.h"
 #include "Characters/CS_PlayerCharacter.h"
+#include "Components/SkeletalMeshComponent.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
 #include "Kismet/GameplayStatics.h"

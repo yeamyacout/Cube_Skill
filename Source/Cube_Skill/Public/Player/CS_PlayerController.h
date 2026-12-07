@@ -12,10 +12,12 @@ struct FKey;
 class UInputAction;
 class UInputMappingContext;
 class UInputComponent;
+class UEnhancedInputComponent;
 class ACS_CubeProjectile;
 class UCS_CubeRotationComponent;
 class UCS_AbilityCollectionComponent;
 class ACS_EnemyCharacter;
+class UCS_PauseMenuWidget;
 /**
  * 
  */
@@ -26,6 +28,23 @@ class CUBE_SKILL_API ACS_PlayerController : public APlayerController
 
 protected:
 	virtual void SetupInputComponent() override;
+
+	/**
+	 * 每次夺舍时把输入模式复位成 GameOnly
+	 *
+	 * 主菜单用的是 FInputModeUIOnly，它会在 GameViewportClient 上留下
+	 * bIgnoreInput = true。该标记只有 GameOnly / GameAndUI 会清掉，
+	 * 而 GameViewportClient 挂在 GameInstance 上、不随 OpenLevel 重建，
+	 * 所以从主菜单进关卡后如果不复位，所有按键都会在
+	 * UGameViewportClient::InputKey 里被直接丢弃，表现为角色完全不动。
+	 */
+	virtual void OnPossess(APawn* InPawn) override;
+
+	/** 注册"切出游戏自动暂停"的监听 */
+	virtual void BeginPlay() override;
+
+	/** 注销监听 */
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	
 private:
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Input")
@@ -313,6 +332,75 @@ public:
 	/** 取得角色身上的方块翻转组件（未挂时返回空，按键被忽略） */
 	UFUNCTION(BlueprintPure, Category = "CS|Cube")
 	UCS_CubeRotationComponent* GetCubeRotation() const;
+
+	// ============================================================
+	//  暂停界面
+	// ============================================================
+
+	/** ESC：打开 / 关闭暂停界面 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Pause")
+	void TogglePauseMenu();
+
+	/** 打开暂停界面并暂停世界（已打开则忽略） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Pause")
+	void OpenPauseMenu();
+
+	/** 关闭暂停界面并恢复游戏 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Pause")
+	void ClosePauseMenu();
+
+	/** 「继续游戏」按钮：关闭暂停界面 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Pause")
+	void RequestResume();
+
+	/**
+	 * 「回到主界面」按钮
+	 *
+	 * 顺序很重要：必须先解除暂停再切地图。
+	 * 暂停时 UWorld::Tick 走的是 LEVELTICK_PauseTick 分支，世界计时器停摆，
+	 * 而加载界面是靠 World->GetTimerManager() 轮询进度的——
+	 * 先切地图的话会永远停在加载界面。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Pause")
+	void RequestReturnToMainMenu();
+
+	/** 暂停界面是否正开着 */
+	UFUNCTION(BlueprintPure, Category = "CS|Pause")
+	bool IsPauseMenuOpen() const;
+
+protected:
+	/** 暂停界面控件类（填 WBP_PauseMenu 生成的类） */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
+	TSubclassOf<UCS_PauseMenuWidget> PauseMenuWidgetClass;
+
+	/** 主界面关卡名 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
+	FString MainMenuLevelName = TEXT("L_MainMenu");
+
+	/** 失去焦点时是否自动暂停 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
+	bool bPauseOnFocusLost = true;
+
+	/** ESC 对应的输入动作；留空则按约定路径加载，再失败就退回原生键绑定 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause|Input")
+	TObjectPtr<UInputAction> PauseAction;
+
+	/** 暂停界面实例（持有引用，防止被 GC） */
+	UPROPERTY()
+	TObjectPtr<UCS_PauseMenuWidget> PauseMenuWidget;
+
+private:
+	/** ESC 回调（Enhanced Input 与原生键绑定共用同一个签名） */
+	void HandlePauseAction();
+
+	/** 应用内激活状态变化：切出游戏时自动暂停 */
+	void HandleAppActivationChanged(const bool bIsActive);
+
+	/** 切换暂停界面所需的输入模式与鼠标光标 */
+	void ApplyPauseInputMode(bool bMenuOpen);
+
+	/** 注册 ESC 绑定（优先 Enhanced Input，缺失时退回原生键） */
+	void SetupPauseInput(UEnhancedInputComponent* EnhancedInputComponent);
 };
 
 

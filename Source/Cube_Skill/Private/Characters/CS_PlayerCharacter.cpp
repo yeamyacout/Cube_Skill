@@ -159,7 +159,7 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 	
 	FollowCamera->SetRelativeLocation(FVector(0.f, 0.f, 64.f)); 
 	
-	FollowCamera->bUsePawnControlRotation = true;
+	FollowCamera->bUsePawnControlRotation = true; 
 
 	HealthComponent = CreateDefaultSubobject<UCS_HealthComponent>(TEXT("HealthComponent"));
 
@@ -171,7 +171,7 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 void ACS_PlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-
+	
 	// 翻转组件是在蓝图里 Add Component 加的，C++ 侧按类型取一次并缓存。
 	// 取不到不报错：说明这个角色没有方块翻转功能。
 	CubeRotation = FindComponentByClass<UCS_CubeRotationComponent>();

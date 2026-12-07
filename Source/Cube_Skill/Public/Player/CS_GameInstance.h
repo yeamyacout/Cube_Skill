@@ -7,6 +7,9 @@
 #include "CS_GameInstance.generated.h"
 
 class ACS_CubeProjectile;
+class UCS_LoadingScreenWidget;
+class UAudioComponent;
+class USoundBase;
 
 /**
  * 跨关卡保存的玩家状态
@@ -204,6 +207,15 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
 	bool HasCheckpoint() const { return CheckpointData.IsValid(); }
 
+	/**
+	 * 清空读档点
+	 *
+	 * 「回到主界面」按放弃存档处理，读档点必须一起清掉；
+	 * 否则下次从主菜单开新游戏时，读档点还指着上一局的位置。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearCheckpoint();
+
 	// ---------- 关卡初始敌人状态 ----------
 
 	/**
@@ -252,7 +264,25 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
 	void ClearKilledEnemies();
 
-	// ---------- 关卡切换 ----------
+	// ---------- 加载界面 / 关卡切换 ----------
+
+	/**
+	 * 统一的关卡切换入口（所有切关都应该走这里）
+	 *
+	 * 流程：
+	 *   1) 显示黑屏 + 进度条
+	 *   2) 用 AssetRegistry 取出目标地图的全部依赖包
+	 *   3) 逐个异步加载这些包，进度 = 已加载包数 / 总包数（真实进度）
+	 *   4) 进度满了再 OpenLevel；此时绝大部分资源已在内存，主线程只卡很短一下
+	 *
+	 * 为什么不直接 OpenLevel：
+	 *   OpenLevel 是同步加载，会把主线程整段冻住，UMG 的 Tick 停摆，
+	 *   进度条一动不动——这正是"加载界面"最常见的失败原因。
+	 *
+	 * @param LevelName 关卡名，短名（L_xxx）或完整包名（/Game/Map/L_xxx）都支持
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
+	void TravelToLevel(const FString& LevelName);
 
 	/**
 	 * 重载当前关卡（死亡复活用）
@@ -265,36 +295,84 @@ public:
 	 * GameInstance 不会因 OpenLevel 销毁，所以读档点数据能保留下来，
 	 * 新关卡起来后由 CheckpointManager 把玩家放到读档点。
 	 */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
 	void ReloadCurrentLevelForRespawn(float FadeOutTime = 0.5f);
 
 	/** 是否是因死亡复活而重载的（新关卡里用来决定要不要把玩家放到读档点） */
-	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	UFUNCTION(BlueprintPure, Category = "CS|Loading")
 	bool ConsumePendingRespawn() { const bool bWas = bPendingRespawn; bPendingRespawn = false; return bWas; }
 
 	/** 标记"正在为复活而重载" */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
 	void SetPendingRespawn(bool bPending) { bPendingRespawn = bPending; }
 
-	/** 淡出 -> 切关卡 -> 淡入 */
 	/**
 	 * 淡出 -> 切关卡 -> 淡入
 	 *
-	 * 由关卡出口光圈调用。淡出是全屏黑色遮罩，
-	 * 避免切换瞬间直接看到世界重建。
-	 *
-	 * @param LevelName   目标关卡，如 "Dark_Castle/Maps/level"
-	 * @param FadeOutTime 淡出耗时（秒）
-	 * @param HoldTime    全黑保持时长（秒）
+	 * 保留这个旧接口供已有蓝图调用，内部已经改成走 TravelToLevel（带加载界面）。
+	 * FadeOutTime / HoldTime 两个参数现在只用于兼容，不再影响黑屏时长。
 	 */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
 	void TravelToLevelWithFade(const FString& LevelName, float FadeOutTime = 0.6f, float HoldTime = 0.2f);
+
+	// ---------- 全局音乐管理 ----------
+
+	/*
+	 * 为什么音乐要放在 GameInstance：
+	 *   跨关卡常驻，切场景时音乐能延续，不会被新关卡的 Actor 销毁打断。
+	 *   如果每张地图各建一个音乐组件，就会出现"N 份音乐叠在一起响"，
+	 *   进出 BOSS 房时也很难统一静音。
+	 */
+
+	/** 设置关卡的环境音乐（关卡开始时播） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void SetExplorationMusic(USoundBase* Music, float FadeInTime = 1.5f, float Volume = 1.0f);
+
+	/** 切到 BOSS 战音乐（环境音乐淡出、战斗音乐淡入） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void PlayBossBattleMusic(USoundBase* Music, float FadeInTime = 1.5f,
+		float FadeOutTime = 2.0f, float Volume = 1.0f);
+
+	/** BOSS 结束：战斗音乐淡出、环境音乐回来 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void StopBossBattleMusic(float FadeOutTime = 2.0f, float FadeInTime = 1.5f);
 
 protected:
 	virtual void Init() override;
 
-	/** 淡出结束后真正执行切关卡 */
-	void HandleTravelReady();
+	/** 解绑全局委托，避免 GameInstance 销毁后仍被回调 */
+	virtual void Shutdown() override;
+
+	// ---------- 加载界面内部实现 ----------
+
+	/** 新地图加载完成后收掉 MoviePlayer 黑屏 */
+	void HandlePostLoadMap(UWorld* LoadedWorld);
+
+	/** 创建并显示加载控件 */
+	void BeginLoadingScreen();
+
+	/** 定时器轮询：刷新进度、判断何时可以真正切关 */
+	void PollLoadingProgress();
+
+	/** 进度满了：关掉加载界面 -> 可选 MoviePlayer 黑屏兜底 -> OpenLevel */
+	void CompleteLoadingAndTravel();
+
+	/**
+	 * 用 MoviePlayer 盖一层纯黑
+	 *
+	 * OpenLevel 之后引擎同步初始化世界（PSO 编译、Actor BeginPlay），
+	 * 这段时间 UMG 已经停摆。MoviePlayer 走独立线程，能盖住这段黑屏，
+	 * 避免玩家看到"卡住的加载界面"。
+	 *
+	 * PIE 下 MoviePlayer 未初始化，直接跳过——这是预期行为，不是错误。
+	 */
+	void SetupMoviePlayerBlackScreen();
+
+	/** 收集目标地图的依赖包（排除 Script/Engine 与地图自身） */
+	void CollectLevelDependencyPackages(const FString& MapPackageName, TArray<FName>& OutPackages) const;
+
+	/** 关卡短名 / 完整包名 -> 完整包名 */
+	static bool ResolveMapPackageName(const FString& LevelName, FString& OutPackageName);
 
 	/** 玩家状态 */
 	UPROPERTY()
@@ -324,54 +402,91 @@ protected:
 	UPROPERTY()
 	TMap<TSubclassOf<AActor>, int32> LevelEnemyClassCounts;
 
-	/** 待切换的目标关卡 */
+	/** 待切换的目标关卡（完整包名） */
 	FString PendingLevelName;
 
-	/** 淡出完成的定时器 */
-	FTimerHandle TravelTimerHandle;
+	/** 轮询加载进度的定时器 */
+	FTimerHandle LoadingPollTimer;
 
 	/** 是否正在转场 */
 	bool bTravelling = false;
 
-	// ---------- 全局音乐管理 ----------
+	// ============================================================
+	//  加载界面配置与运行时状态
+	// ============================================================
 
-public:
+	/** 加载界面控件类（填 WBP_LoadingScreen 生成的类） */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Loading")
+	TSubclassOf<UCS_LoadingScreenWidget> LoadingScreenWidgetClass;
+
 	/**
-	 * 设置关卡的环境音乐（关卡开始时播）
+	 * 加载界面最短显示时间（秒）
 	 *
-	 * 由 BP_ArenaBarrier 或关卡自身的触发器调用；
-	 * 放在 GameInstance 是因为它跨关卡常驻，切场景时音乐能延续，
-	 * 不会被新关卡的 Actor 销毁打断。
+	 * 热缓存下地图往往 1 秒内就加载完，没有下限的话进度条会闪一下就没，
+	 * 观感很差。这个值同时用作"时间兜底进度"的爬升时长。
 	 */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
-	void SetExplorationMusic(class USoundBase* Music, float FadeInTime = 1.5f, float Volume = 1.0f);
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Loading", meta = (ClampMin = "0.0"))
+	float MinLoadingScreenTime = 1.5f;
 
-	/** 切到 BOSS 战音乐（环境音乐淡出、战斗音乐淡入） */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
-	void PlayBossBattleMusic(class USoundBase* Music, float FadeInTime = 1.5f,
-		float FadeOutTime = 2.0f, float Volume = 1.0f);
+	/** 是否在 OpenLevel 时用 MoviePlayer 盖一层纯黑（PIE 下自动跳过） */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Loading")
+	bool bUseMoviePlayerFallback = true;
 
-	/** BOSS 结束：战斗音乐淡出、环境音乐回来 */
-	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
-	void StopBossBattleMusic(float FadeOutTime = 2.0f, float FadeInTime = 1.5f);
+	/**
+	 * 是否预加载地图依赖包
+	 *
+	 * 关掉时退化成"只按时间爬进度条"，用于排查预加载引起的异常。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Loading")
+	bool bPreloadLevelDependencies = true;
 
-protected:
+	/** 关卡短名 -> 中文显示名（例如 L_DwarvenThrone1 -> 矮人王座） */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Loading")
+	TMap<FString, FText> LevelDisplayNames;
+
+	/** 当前的加载界面控件（持有引用，防止被 GC） */
+	UPROPERTY()
+	TObjectPtr<UCS_LoadingScreenWidget> LoadingWidget;
+
+	/** 本次加载发起的依赖包总数 */
+	int32 LoadingTotalPackages = 0;
+
+	/** 已加载完成的依赖包数（LoadPackageAsync 回调都跑在游戏线程，不需要原子） */
+	int32 LoadingLoadedPackages = 0;
+
+	/** 本次加载开始的世界时间（秒） */
+	double LoadingStartSeconds = 0.0;
+
+	/** 上一帧显示的进度，用来保证进度条只增不减 */
+	float LoadingDisplayedProgress = 0.f;
+
+	/** 是否已经有加载失败的信号（失败也要放行，不能把玩家卡在加载界面） */
+	bool bLoadingHadFailure = false;
+
+	// ============================================================
+	//  全局音乐（跨关卡常驻）
+	// ============================================================
+
 	/** 环境音乐（跨关卡保留，切关时重新挂到新世界） */
 	UPROPERTY()
-	TObjectPtr<class UAudioComponent> ExplorationMusicComp;
+	TObjectPtr<UAudioComponent> ExplorationMusicComp;
 
 	/** BOSS 战音乐 */
 	UPROPERTY()
-	TObjectPtr<class UAudioComponent> BossBattleMusicComp;
+	TObjectPtr<UAudioComponent> BossBattleMusicComp;
 
 	/** 当前环境音乐资源（BOSS 结束后要恢复它） */
 	UPROPERTY()
-	TObjectPtr<class USoundBase> CurrentExplorationMusic;
+	TObjectPtr<USoundBase> CurrentExplorationMusic;
 
-	/** 环境音乐音量 */
+	/** 环境音乐音量（BOSS 结束后按这个恢复） */
 	float ExplorationMusicVolume = 1.0f;
 
-	/** 创建/取得音乐组件（组件归属这个世界，切关后会重建） */
-	class UAudioComponent* EnsureMusicComponent(TObjectPtr<class UAudioComponent>& InOutComp,
-		const TCHAR* CompName, class USoundBase* Sound);
+	/**
+	 * 创建 / 取得音乐组件
+	 *
+	 * 组件归属当前世界，切关后会重建，所以每次用之前都要先确认还有效。
+	 */
+	UAudioComponent* EnsureMusicComponent(TObjectPtr<UAudioComponent>& InOutComp,
+		const TCHAR* CompName, USoundBase* Sound);
 };
