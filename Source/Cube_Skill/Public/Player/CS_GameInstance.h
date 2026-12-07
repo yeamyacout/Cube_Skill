@@ -264,6 +264,32 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
 	void ClearKilledEnemies();
 
+	// ---------- 显式声明的 BOSS 类 ----------
+
+	/**
+	 * 把一个敌人类显式声明为 BOSS
+	 *
+	 * 为什么需要它（而不是只靠"独一份"规则）：
+	 *   原来 MarkEnemyKilled 只认"关卡初始快照里只出现一次"的类。
+	 *   但初始快照是关卡刚加载时扫场景得到的，**运行时生成的敌人不在里面**，
+	 *   于是这类敌人打死也不会被记录 —— 传送阵永远不亮、空气墙永远不解除。
+	 *
+	 *   这里给一个显式登记口：只要登记过，击杀就无条件记录，
+	 *   不再受"独一份"规则约束，同时小怪的重刷规则完全不受影响。
+	 *
+	 * 调用方：ACS_StagePortal / ACS_ArenaBarrier 在 BeginPlay 里按配置登记。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void RegisterBossClass(TSubclassOf<AActor> EnemyClass);
+
+	/** 这个类是否被显式声明为 BOSS */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool IsDeclaredBossClass(TSubclassOf<AActor> EnemyClass) const;
+
+	/** 清空显式声明的 BOSS 类（换关卡时清，避免上一关的配置污染下一关） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearDeclaredBossClasses();
+
 	// ---------- 加载界面 / 关卡切换 ----------
 
 	/**
@@ -401,6 +427,19 @@ protected:
 	 */
 	UPROPERTY()
 	TMap<TSubclassOf<AActor>, int32> LevelEnemyClassCounts;
+
+	/**
+	 * 显式声明为 BOSS 的敌人类
+	 *
+	 * 和 KilledEnemyClasses 的区别：
+	 *   KilledEnemyClasses  = 已经死了的类（运行时结果）
+	 *   DeclaredBossClasses = 被配置指定为 BOSS 的类（设计意图）
+	 *
+	 * 判定顺序是"先看设计意图"：声明过的类击杀即记录，
+	 * 没声明过的才回落到"独一份"规则。
+	 */
+	UPROPERTY()
+	TArray<TSubclassOf<AActor>> DeclaredBossClasses;
 
 	/** 待切换的目标关卡（完整包名） */
 	FString PendingLevelName;

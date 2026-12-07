@@ -85,10 +85,25 @@ void ACS_ArenaBarrier::BeginPlay()
 			}
 		}
 	}
-	else
+	else if (BossClasses.Num() == 0)
 	{
+		// 两条路都没配：这道墙确实不会自动解除，值得警告。
+		// 只配了 BossClasses 是正常情况（Boss 还没生成，没有实例可以待命），不报警。
 		UE_LOG(LogTemp, Warning,
-			TEXT("[空气墙] %s 没有配置 BossesToManage，这道墙不会自动解除"), *GetName());
+			TEXT("[空气墙] %s 既没有 BossesToManage 也没有 BossClasses，这道墙不会自动解除"), *GetName());
+	}
+
+	// 登记配置的 Boss 类：运行时生成的 Boss 不在关卡初始快照里，
+	// 不登记的话击杀记录会被"独一份"规则挡掉，墙永远不会解除。
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		for (const TSubclassOf<ACS_EnemyCharacter>& BossClass : BossClasses)
+		{
+			if (BossClass)
+			{
+				GI->RegisterBossClass(BossClass);
+			}
+		}
 	}
 
 	// 音乐：环境音乐在关卡开始就播。
@@ -129,7 +144,7 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 	// 每帧检查本墙负责的 Boss 是不是都被打死了。
 	// 用查击杀记录而不是 OnDeath 绑定：敌人会在玩家死亡时整体销毁重建，
 	// 旧绑定跟着消失，重建后的新 Boss 死亡时墙收不到通知。
-	if (!bBossDefeated && BossesToManage.Num() > 0)
+	if (!bBossDefeated && (BossesToManage.Num() > 0 || BossClasses.Num() > 0))
 	{
 		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
 		{
@@ -153,12 +168,26 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 				}
 			}
 
+			// 再查按【类】配置的那一批：Boss 由刷怪盒生成时没有实例可查，
+			// 只能按类判定"这个类有没有被击杀过"。
+			if (bAllKilled)
+			{
+				for (const TSubclassOf<ACS_EnemyCharacter>& BossClass : BossClasses)
+				{
+					if (BossClass && !GI->IsEnemyKilled(BossClass))
+					{
+						bAllKilled = false;
+						break;
+					}
+				}
+			}
+
 			if (bAllKilled)
 			{
 				bBossDefeated = true;
 				LowerBarrier();
-				UE_LOG(LogTemp, Log, TEXT("[空气墙] 本房间的 %d 个 Boss 全部被击败，解除阻挡"),
-					BossesToManage.Num());
+				UE_LOG(LogTemp, Log, TEXT("[空气墙] 本房间的 %d 个 Boss 实例 + %d 个 Boss 类全部被击败，解除阻挡"),
+					BossesToManage.Num(), BossClasses.Num());
 			}
 		}
 	}

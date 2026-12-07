@@ -107,9 +107,14 @@ void UCS_GameInstance::MarkEnemyKilled(TSubclassOf<AActor> EnemyClass)
 		return;
 	}
 
+	// 显式声明为 BOSS 的类无条件记录。
+	// 运行时生成的敌人不在关卡初始快照里，会被下面的"独一份"规则挡掉，
+	// 所以必须先看这份声明（传送阵/空气墙在 BeginPlay 里登记）。
+	const bool bDeclaredBoss = IsDeclaredBossClass(EnemyClass);
+
 	// 只有"独一份"的类才算 BOSS：小怪死了要重刷，不能记成永久击杀。
 	// 关卡初始信息还没采集到的时候不判断（放过），等采集后自然能区分。
-	if (LevelEnemyClassCounts.Num() > 0)
+	if (!bDeclaredBoss && LevelEnemyClassCounts.Num() > 0)
 	{
 		const int32* Count = LevelEnemyClassCounts.Find(EnemyClass);
 		if (!Count || *Count > 1)
@@ -140,6 +145,43 @@ void UCS_GameInstance::ClearKilledEnemies()
 {
 	KilledEnemyClasses.Reset();
 	UE_LOG(LogTemp, Log, TEXT("[击杀记录] 已清空"));
+}
+
+
+void UCS_GameInstance::RegisterBossClass(TSubclassOf<AActor> EnemyClass)
+{
+	if (!EnemyClass)
+	{
+		return;
+	}
+
+	// 幂等：多个传送阵/空气墙可能声明同一个类，重复登记没有意义
+	if (DeclaredBossClasses.Contains(EnemyClass))
+	{
+		return;
+	}
+
+	DeclaredBossClasses.Add(EnemyClass);
+	UE_LOG(LogTemp, Log, TEXT("[BOSS 类] 已登记 %s：击杀会被记录（不受独一份规则约束）"),
+		*EnemyClass->GetName());
+}
+
+
+bool UCS_GameInstance::IsDeclaredBossClass(TSubclassOf<AActor> EnemyClass) const
+{
+	return EnemyClass && DeclaredBossClasses.Contains(EnemyClass);
+}
+
+
+void UCS_GameInstance::ClearDeclaredBossClasses()
+{
+	if (DeclaredBossClasses.Num() == 0)
+	{
+		return;
+	}
+
+	DeclaredBossClasses.Reset();
+	UE_LOG(LogTemp, Log, TEXT("[BOSS 类] 登记已清空"));
 }
 
 
@@ -296,6 +338,11 @@ void UCS_GameInstance::TravelToLevel(const FString& LevelName)
 
 	bTravelling = true;
 	PendingLevelName = MapPackageName;
+
+	// 清掉上一关登记的 BOSS 类：新关卡里的传送阵/空气墙会在 BeginPlay 重新登记。
+	// 不清的话，上一关的配置会残留，可能把下一关里同类的普通怪也当成 BOSS 记录。
+	ClearDeclaredBossClasses();
+
 	LoadingStartSeconds = FPlatformTime::Seconds();
 	LoadingDisplayedProgress = 0.f;
 	LoadingTotalPackages = 0;

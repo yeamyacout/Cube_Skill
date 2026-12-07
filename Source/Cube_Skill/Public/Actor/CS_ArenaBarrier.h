@@ -119,6 +119,19 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
 	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToManage;
 
+	/**
+	 * 这道墙守的 Boss【类】（Boss 是运行时生成的时用这个）
+	 *
+	 * BossesToManage 是场景实例引用，只认"摆在关卡里"的 Boss；
+	 * Boss 由刷怪盒/蓝图生成时拖不进去，就填这里。
+	 * 判定同样是"这个类被击杀过"——填进这里的类会被登记到 GameInstance，
+	 * 否则运行时生成的敌人击杀记录会被"独一份"规则挡掉，墙永远不解除。
+	 *
+	 * 两种配置可以同时用：实例和类都要求全部清掉。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	TArray<TSubclassOf<ACS_EnemyCharacter>> BossClasses;
+
 	/** 空气墙半尺寸（cm）：厚度写小一点，宽度/高度对齐门洞 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
 	FVector BarrierExtent = FVector(20.f, 300.f, 250.f);
