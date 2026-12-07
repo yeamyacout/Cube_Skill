@@ -4,6 +4,7 @@
 #include "Actor/CS_ArenaBarrier.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Components/BoxComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/AudioComponent.h"
@@ -88,7 +89,7 @@ void ACS_ArenaBarrier::BeginPlay()
 	else
 	{
 		UE_LOG(LogTemp, Warning,
-			TEXT("[空气墙] %s 没有配置 BossesToManage，这道墙不会自动解除"), *GetName());
+			TEXT("[空气墙] %s 没有配置 BossesToManage 或 BossSpawnBoxes，这道墙不会自动解除"), *GetName());
 	}
 
 	// 音乐：环境音乐在关卡开始就播。
@@ -129,37 +130,69 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 	// 每帧检查本墙负责的 Boss 是不是都被打死了。
 	// 用查击杀记录而不是 OnDeath 绑定：敌人会在玩家死亡时整体销毁重建，
 	// 旧绑定跟着消失，重建后的新 Boss 死亡时墙收不到通知。
-	if (!bBossDefeated && BossesToManage.Num() > 0)
+	// 战斗结束判定：BossesToManage（静态 Boss）和 BossSpawnBoxes（刷怪盒生成的 Boss）
+	// 两边都要满足。只填了其中一个时，另一个视为"已满足"（因为没配就等于不管）。
+	const bool bHasAnyBossSource = (BossesToManage.Num() > 0 || BossSpawnBoxes.Num() > 0);
+
+	if (!bBossDefeated && bHasAnyBossSource)
 	{
-		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+		bool bAllKilled = true;
+
+		// ---- 1. 静态摆放的 Boss：查击杀记录 ----
+		if (BossesToManage.Num() > 0)
 		{
-			bool bAllKilled = true;
-			for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossesToManage)
+			if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
 			{
-				if (!IsValid(Boss))
+				for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossesToManage)
 				{
-					// 指针暂时失效（可能正在重建），当作还没打完，下一帧再看
+					if (!IsValid(Boss))
+					{
+						// 指针暂时失效（可能正在重建），当作还没打完，下一帧再看
+						bAllKilled = false;
+						continue;
+					}
+
+					// 查这个 Boss 的类有没有留下击杀记录。
+					// 用类而不是实例：玩家死亡后 Boss 会被销毁重建，
+					// 实例换了但类不变，记录仍然有效。
+					if (!GI->IsEnemyKilled(Boss->GetClass()))
+					{
+						bAllKilled = false;
+						break;
+					}
+				}
+			}
+		}
+
+		// ---- 2. 刷怪盒生成的 Boss：问盒子自己 ----
+		// 盒子有 IsEnemyDefeated()，内部已经处理好"还没刷出来"和"刷出来被打死"两种情况。
+		if (bAllKilled && BossSpawnBoxes.Num() > 0)
+		{
+			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : BossSpawnBoxes)
+			{
+				if (!IsValid(Box))
+				{
 					bAllKilled = false;
 					continue;
 				}
 
-				// 查这个 Boss 的类有没有留下击杀记录。
-				// 用类而不是实例：玩家死亡后 Boss 会被销毁重建，
-				// 实例换了但类不变，记录仍然有效。
-				if (!GI->IsEnemyKilled(Boss->GetClass()))
+				// 没触发过（Boss 还没刷出来）不算打完，
+				// 否则玩家一进房间墙就没了。
+				if (!Box->HasTriggered() || !Box->IsEnemyDefeated())
 				{
 					bAllKilled = false;
 					break;
 				}
 			}
+		}
 
-			if (bAllKilled)
-			{
-				bBossDefeated = true;
-				LowerBarrier();
-				UE_LOG(LogTemp, Log, TEXT("[空气墙] 本房间的 %d 个 Boss 全部被击败，解除阻挡"),
-					BossesToManage.Num());
-			}
+		if (bAllKilled)
+		{
+			bBossDefeated = true;
+			LowerBarrier();
+			UE_LOG(LogTemp, Log,
+				TEXT("[空气墙] 本房间 Boss 全部被击败（静态 %d 个，刷怪盒 %d 个），解除阻挡"),
+				BossesToManage.Num(), BossSpawnBoxes.Num());
 		}
 	}
 
@@ -326,6 +359,14 @@ void ACS_ArenaBarrier::ResetBarrierForRespawn()
 
 void ACS_ArenaBarrier::PlayBossMusic()
 {
+	// 音乐默认交给 CS_MusicController 统一管理。
+	// 这里再切一次战斗音乐会和它打架：
+	// 实测表现为"战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
+	if (!bManageMusic)
+	{
+		return;
+	}
+
 	// 全关只有一份音乐，交给 GameInstance。
 	// 这样多个空气墙不会各播一份，进出 BOSS 房也能统一切换。
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
@@ -354,6 +395,11 @@ void ACS_ArenaBarrier::PlayBossMusic()
 
 void ACS_ArenaBarrier::StopBossMusic()
 {
+	if (!bManageMusic)
+	{
+		return;
+	}
+
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
 	if (!GI)
 	{

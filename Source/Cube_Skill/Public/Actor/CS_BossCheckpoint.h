@@ -142,6 +142,15 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|Interact")
 	TSubclassOf<UUserWidget> PromptWidgetClass;
 
+public:
+	/**
+	 * 本存档点关联的 Boss 列表（只读）
+	 *
+	 * 音乐控制器等外部系统需要知道"这场战斗的 Boss 有哪些"，
+	 * 才能判断什么时候该结束战斗音乐。
+	 */
+	const TArray<TObjectPtr<ACS_EnemyCharacter>>& GetBossesToActivate() const { return BossesToActivate; }
+
 private:
 	/** 是否已激活 */
 	bool bActivated = false;
