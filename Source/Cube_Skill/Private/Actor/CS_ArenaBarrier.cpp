@@ -37,6 +37,9 @@ ACS_ArenaBarrier::ACS_ArenaBarrier()
 	BarrierWall->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BarrierWall->SetCollisionResponseToAllChannels(ECR_Ignore);
 	BarrierWall->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	// 敌人胶囊的 Object Type 是自定义的 Enemy 通道（不是 Pawn），
+	// 只 Block Pawn 会把敌人漏掉——表现为 Boss 能被推出房间。
+	BarrierWall->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Block);
 	BarrierWall->SetGenerateOverlapEvents(false);
 	BarrierWall->SetHiddenInGame(true);
 
@@ -73,6 +76,25 @@ void ACS_ArenaBarrier::BeginPlay()
 	}
 
 	RefreshBarrier();
+
+	// 地图边界墙：关卡一开始就挡住，之后不再升降。
+	// 这类墙不响应触发区，也不等 Boss 死亡——
+	// 它唯一的作用就是防止玩家走出地图。
+	if (bAlwaysBlock)
+	{
+		// 触发区对边界墙没有意义，关掉避免误触发升降逻辑
+		if (TriggerBox)
+		{
+			TriggerBox->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			TriggerBox->SetGenerateOverlapEvents(false);
+		}
+
+		bBarrierUp = true;
+		RefreshBarrier();
+
+		UE_LOG(LogTemp, Log, TEXT("[空气墙] %s 为地图边界墙，已常驻阻挡"), *GetName());
+		return;
+	}
 
 	// Boss 一开始在房间里站着不动，等玩家进 Boss 存档点后才行动。
 	// 一关多个 Boss 房时，每个房间的墙填自己的 Boss，互不干扰。
@@ -275,6 +297,12 @@ bool ACS_ArenaBarrier::IsInsideRoom(const FVector& WorldLocation) const
 
 void ACS_ArenaBarrier::RaiseBarrier()
 {
+	// 边界墙已经在 BeginPlay 里一直挡着，不走这套升降流程
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	if (bBarrierUp || bBossDefeated)
 	{
 		// 加日志方便排查"为什么不响"：
@@ -305,6 +333,12 @@ void ACS_ArenaBarrier::RaiseBarrier()
 
 void ACS_ArenaBarrier::LowerBarrier()
 {
+	// 地图边界墙永远不解除：它挡的是地图外，不是某个房间
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	if (!bBarrierUp)
 	{
 		return;
@@ -327,6 +361,12 @@ void ACS_ArenaBarrier::LowerBarrier()
 
 void ACS_ArenaBarrier::ResetBarrierForRespawn()
 {
+	// 地图边界墙不受复活影响，一直挡着
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	// 玩家死亡复活：战斗从头开始，音乐也从头开始。
 	//   1) 墙落下，让玩家能重新走进来触发
 	//   2) BOSS 音乐停掉（走 Stop 真正停止，不是设音量 0 —— 那会留下实例叠音）
@@ -348,7 +388,8 @@ void ACS_ArenaBarrier::ResetBarrierForRespawn()
 			for (AActor* Actor : Found)
 			{
 				ACS_ArenaBarrier* Other = Cast<ACS_ArenaBarrier>(Actor);
-				if (Other && Other != this && Other->bLinkWithOtherBarriers)
+				// 边界墙不跟着房间复位
+				if (Other && Other != this && Other->bLinkWithOtherBarriers && !Other->bAlwaysBlock)
 				{
 					Other->bBarrierUp = false;
 					Other->RefreshBarrier();
@@ -430,7 +471,8 @@ void ACS_ArenaBarrier::ApplyToAllBarriers(bool bRaise)
 	{
 		ACS_ArenaBarrier* Other = Cast<ACS_ArenaBarrier>(Actor);
 		// 跳过自己，避免递归（自己已经处理过了）
-		if (!Other || Other == this || !Other->bLinkWithOtherBarriers)
+		// 也跳过地图边界墙：它们常驻阻挡，不应该被房间的升降带着走
+		if (!Other || Other == this || !Other->bLinkWithOtherBarriers || Other->bAlwaysBlock)
 		{
 			continue;
 		}

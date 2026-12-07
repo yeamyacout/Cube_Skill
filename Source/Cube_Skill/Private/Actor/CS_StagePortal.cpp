@@ -165,6 +165,16 @@ void ACS_StagePortal::AutoFindBoss()
 		BossActor = Cast<ACS_EnemyCharacter>(FoundEnemies[0]);
 		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 自动找到 BOSS: %s（场景共 %d 个敌人）"),
 			BossActor ? *BossActor->GetName() : TEXT("None"), FoundEnemies.Num());
+
+		// 关键：把自动找到的 BOSS 类登记给 GameInstance。
+		// 不登记的话，它死亡时的击杀记录会被"独一份"规则拦掉
+		// （场景里同类的普通怪可能不止一个），
+		// 表现为"光圈亮了一下又被掐灭"。
+		if (BossActor)
+		{
+			BossClassCache = BossActor->GetClass();
+			RegisterBossClassWithGameInstance();
+		}
 	}
 }
 

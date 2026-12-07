@@ -127,6 +127,25 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn", meta = (ClampMin = "0.0", Units = "s"))
 	float InvulnerableAfterRespawn = 1.f;
 
+	// ---------- 死亡音效 ----------
+
+	/**
+	 * 玩家死亡音效
+	 *
+	 * 在确认死亡、进入布娃娃之前播，玩家立刻得到"我死了"的听感反馈。
+	 * 留空则不播。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Audio")
+	TObjectPtr<class USoundBase> DeathSound;
+
+	/** 死亡音效音量 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Respawn|Audio",
+		meta = (ClampMin = "0.0", ClampMax = "2.0"))
+	float DeathSoundVolume = 1.f;
+
+	/** 播死亡音效（2D，保证一定能听到） */
+	void PlayDeathSound();
+
 	// ---------- 死亡布娃娃 ----------
 
 	/** 是否在死亡时播放布娃娃倒地 */

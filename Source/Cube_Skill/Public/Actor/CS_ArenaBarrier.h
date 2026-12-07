@@ -150,6 +150,19 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
 	bool bLinkWithOtherBarriers = true;
 
+	/**
+	 * 永久阻挡模式（地图边界墙用）
+	 *
+	 * 开启后：
+	 *   · 关卡一开始墙就是升起的，堵住出口
+	 *   · 不再响应玩家进出触发区，也不会因为 Boss 死亡而解除
+	 *   · 不受 bLinkWithOtherBarriers 影响
+	 *
+	 * 用途：防止玩家跑出地图边界。和 Boss 房那种"进房锁、杀完解"的墙是两种情况。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	bool bAlwaysBlock = false;
+
 	/** 在视口里画出触发区（橙）与空气墙（红），调位置用 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Debug")
 	bool bShowDebugShapes = true;

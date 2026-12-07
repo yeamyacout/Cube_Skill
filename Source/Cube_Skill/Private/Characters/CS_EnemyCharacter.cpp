@@ -42,6 +42,19 @@ ACS_EnemyCharacter::ACS_EnemyCharacter()
 	CS_AbilitySystemComponent->SetIsReplicated(true);
 	//复制的模式
 	CS_AbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Minimal);
+
+	// 胶囊的 Object Type 设成自定义的「Enemy」通道（ECC_GameTraceChannel1）。
+	//
+	// 为什么需要：玩家和敌人的胶囊默认都是 ECC_Pawn，各种"只挡敌人不挡玩家"
+	// 的需求（坑陷阱盖板、边界围栏）光靠 Pawn 通道根本区分不开。
+	// 把敌人胶囊指到独立通道后，那些物件就能只 Block 这个通道。
+	//
+	// 注意：Object Type 改掉后，原本"对 Pawn 通道 Block"的物件不会再挡敌人，
+	// 所以需要挡敌人的地方都要改成对 Enemy 通道响应。
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionObjectType(ECC_GameTraceChannel1);
+	}
 }
 
 UAbilitySystemComponent* ACS_EnemyCharacter::GetAbilitySystemComponent() const
@@ -93,6 +106,14 @@ bool ACS_EnemyCharacter::IsCastingSkill() const
 void ACS_EnemyCharacter::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// 保险：蓝图里的胶囊体配置可能把 Object Type 又改回 Pawn，
+	// 这里运行时再强制一次，保证"只挡敌人"的物件能识别到敌人。
+	// （构造函数里设过一次，但蓝图序列化后会覆盖 C++ 默认值）
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionObjectType(ECC_GameTraceChannel1);
+	}
 
 	// 能力发放和 GAS 无关，放在 ASC 判空之前绑定，
 	// 免得某些没配 ASC 的小怪即使掉了能力也发不出去。

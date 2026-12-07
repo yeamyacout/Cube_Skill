@@ -274,6 +274,10 @@ void ACS_CheckpointManager::HandlePlayerDeath(AActor* DamageCauser)
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家死亡（来源: %s），开始复活流程"),
 		DamageCauser ? *DamageCauser->GetName() : TEXT("未知"));
 
+	// 死亡音效：放在布娃娃之前，玩家立刻听到反馈。
+	// 这里已经过了 bRespawning 守卫，不会因为重复广播而连响。
+	PlayDeathSound();
+
 	// 先倒 2 秒布娃娃再复活。
 	// bRespawning 在这里就置位，挡住后续重复的 OnDeath 广播。
 	if (bEnableDeathRagdoll)
@@ -596,6 +600,10 @@ void ACS_CheckpointManager::CheckVoidFall()
 	{
 		UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家掉出地图（Z=%.0f），开始复活流程"),
 			Pawn->GetActorLocation().Z);
+
+		// 坠落死亡也要有死亡音效：之前只有被打死才播，
+		// 摔死时玩家听不到任何"我死了"的反馈。
+		PlayDeathSound();
 
 		// 坠落死亡也走布娃娃，和被打死保持一致的观感。
 		// 注意：坠落到虚空时角色往往已经离地很远，
@@ -1135,4 +1143,18 @@ void ACS_CheckpointManager::RespawnPlayerNow()
 	}
 
 	StartRespawnSequence();
+}
+
+void ACS_CheckpointManager::PlayDeathSound()
+{
+	if (!DeathSound)
+	{
+		return;
+	}
+
+	// 2D 播放：这是给玩家自己的反馈音，
+	// 用 AtLocation 会受距离衰减，死后尸体位置一变音量就变了。
+	UGameplayStatics::PlaySound2D(this, DeathSound, DeathSoundVolume);
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 播放死亡音效：%s"), *DeathSound->GetName());
 }
