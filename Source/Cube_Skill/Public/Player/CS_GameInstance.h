@@ -4,10 +4,12 @@
 
 #include "CoreMinimal.h"
 #include "Engine/GameInstance.h"
+#include "UObject/SoftObjectPath.h"
 #include "CS_GameInstance.generated.h"
 
 class ACS_CubeProjectile;
 class UCS_LoadingScreenWidget;
+class UCS_CubeAbilityDataAsset;
 class UAudioComponent;
 class USoundBase;
 
@@ -40,6 +42,95 @@ struct FCSSavedPlayerState
 
 	/** 是否有存档可恢复 */
 	bool IsValid() const { return Health > 0.f; }
+};
+
+/**
+ * 快照里的一个能力槽位
+ *
+ * 为什么不用单个 TObjectPtr 就完事：
+ *   调试键（G/H/J/B）在没配资产时会用 UCS_CubeAbilityDataAsset::CreateDefaultAbility
+ *   现场 NewObject 一个临时资产，它的 Outer 是玩家控制器。切关时控制器被销毁，
+ *   这个对象随之变成垃圾、指针被 GC 置空——如果快照只存指针，
+ *   玩家辛苦解锁的能力就这么"凭空消失"了（这个坑已经踩过一次）。
+ *
+ *   所以身份必须用"资产路径"或"能力编号"来表达，指针只当进程内的加速缓存。
+ */
+USTRUCT(BlueprintType)
+struct FCSSavedAbilitySlot
+{
+	GENERATED_BODY()
+
+	/**
+	 * 稳定身份：真实能力资产的路径
+	 *
+	 * 编辑器里建的 DA 资产都有自己的路径，切关、GC 都不会变。
+	 * 运行时临时资产没有路径，这里为空，靠 AbilityNumber 重建。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	FSoftObjectPath AssetPath;
+
+	/**
+	 * 本进程内仍然有效的引用（纯加速用）
+	 *
+	 * 切关后可能已被 GC 置空，恢复端必须校验 IsValid 后再用。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	TObjectPtr<UCS_CubeAbilityDataAsset> Resolved;
+
+	/**
+	 * 解锁时的能力编号（1/2/3）
+	 *
+	 * 兼作"这一格解锁过"的标记（0 = 未解锁）：
+	 * 即使指针和路径都失效，也能靠它按内置默认能力重建出来，
+	 * 保证调试流程下解锁的能力同样能跨关。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	int32 AbilityNumber = 0;
+
+	/** 这一格是否有解锁记录（不看指针是否还有效） */
+	bool IsUnlocked() const { return AbilityNumber > 0 || Resolved != nullptr || AssetPath.IsValid(); }
+};
+
+/**
+ * 跨关卡保留的能力快照
+ *
+ * 为什么单独一个结构，而不是复用 FCSSavedPlayerState 里那个
+ * TArray<TSubclassOf<ACS_CubeProjectile>>：
+ *   那个字段是"方块类"时代的产物，而能力的真实状态是
+ *   UCS_AbilityCollectionComponent 里的三个 UCS_CubeAbilityDataAsset 槽位
+ *   （能力身份、颜色、图标、方块类全在资产里）。
+ *   两套类型对不上，硬塞过去只会存进去一堆空值。
+ */
+USTRUCT(BlueprintType)
+struct FCSSavedAbilityState
+{
+	GENERATED_BODY()
+
+	/**
+	 * 三个槽位，下标 = 槽位号
+	 *
+	 * 长度固定为 3，和 UCS_AbilityCollectionComponent 一致；
+	 * 长度不一致时恢复端按 SlotCount 逐格取值，越界当空处理。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	TArray<FCSSavedAbilitySlot> Slots;
+
+	/** 当前选中的槽位；-1 = 基础白方块 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Save")
+	int32 SelectedSlotIndex = -1;
+
+	/** 是否至少解锁过一个能力（全空说明这份快照没有恢复价值） */
+	bool HasAnyAbility() const
+	{
+		for (const FCSSavedAbilitySlot& Slot : Slots)
+		{
+			if (Slot.IsUnlocked())
+			{
+				return true;
+			}
+		}
+		return false;
+	}
 };
 
 /**
@@ -127,13 +218,23 @@ struct FCSCheckpointData
 {
 	GENERATED_BODY()
 
-	/** 玩家在读档点的位置 */
+	/** 玩家在读档点的位置（读档点没有复活锚点时的兜底） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
 	FVector PlayerLocation = FVector::ZeroVector;
 
-	/** 玩家在读档点的朝向 */
+	/** 玩家在读档点的朝向（同上，兜底用） */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
 	FRotator PlayerRotation = FRotator::ZeroRotator;
+
+	/**
+	 * 存档时踩中的读档点 Actor 名
+	 *
+	 * 只存名字不存指针：复活可能发生在关卡重载之后，旧指针会失效。
+	 * 复活时按名字找回读档点，读它复活锚点的实时变换——
+	 * 这样策划在编辑器里挪动锚点后立刻生效，不需要重新踩一次读档点。
+	 */
+	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
+	FName CheckpointActorName = NAME_None;
 
 	/** 读档时玩家血量 */
 	UPROPERTY(BlueprintReadWrite, Category = "CS|Checkpoint")
@@ -216,6 +317,36 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
 	void ClearCheckpoint();
 
+	// ---------- 跨关卡保留的能力 ----------
+
+	/**
+	 * 保存能力快照（能力解锁 / 切换选中时写穿，不需要手工调用）
+	 *
+	 * 为什么是"随时写穿"而不是"切关前才存"：
+	 *   玩家获得能力的路径有很多（击杀掉落、调试键、蓝图），
+	 *   而离开关卡的路径也不只一个（出口光圈、死亡复活重载、蓝图切关）。
+	 *   在能力真正变化的那一刻记下来，就不用为每条离开路径各补一次保存。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void SaveAbilityState(const FCSSavedAbilityState& InState);
+
+	/** 读取能力快照 */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	const FCSSavedAbilityState& GetAbilityState() const { return SavedAbilityState; }
+
+	/** 是否有可恢复的能力（全空则不需要恢复，新关卡保持三格全锁） */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool HasAbilityState() const { return SavedAbilityState.HasAnyAbility(); }
+
+	/**
+	 * 清空能力快照
+	 *
+	 * 只在"放弃进度"时调用（回到主界面 / 开新游戏）。
+	 * 切关卡时**不能清**——那正是要保留的东西。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearAbilityState();
+
 	// ---------- 关卡初始敌人状态 ----------
 
 	/**
@@ -264,6 +395,32 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
 	void ClearKilledEnemies();
 
+	// ---------- 显式声明的 BOSS 类 ----------
+
+	/**
+	 * 把一个敌人类显式声明为 BOSS
+	 *
+	 * 为什么需要它（而不是只靠"独一份"规则）：
+	 *   原来 MarkEnemyKilled 只认"关卡初始快照里只出现一次"的类。
+	 *   但初始快照是关卡刚加载时扫场景得到的，**运行时生成的敌人不在里面**，
+	 *   于是这类敌人打死也不会被记录 —— 传送阵永远不亮、空气墙永远不解除。
+	 *
+	 *   这里给一个显式登记口：只要登记过，击杀就无条件记录，
+	 *   不再受"独一份"规则约束，同时小怪的重刷规则完全不受影响。
+	 *
+	 * 调用方：ACS_StagePortal / ACS_ArenaBarrier 在 BeginPlay 里按配置登记。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void RegisterBossClass(TSubclassOf<AActor> EnemyClass);
+
+	/** 这个类是否被显式声明为 BOSS */
+	UFUNCTION(BlueprintPure, Category = "CS|GameInstance")
+	bool IsDeclaredBossClass(TSubclassOf<AActor> EnemyClass) const;
+
+	/** 清空显式声明的 BOSS 类（换关卡时清，避免上一关的配置污染下一关） */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance")
+	void ClearDeclaredBossClasses();
+
 	// ---------- 加载界面 / 关卡切换 ----------
 
 	/**
@@ -305,6 +462,20 @@ public:
 	/** 标记"正在为复活而重载" */
 	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
 	void SetPendingRespawn(bool bPending) { bPendingRespawn = bPending; }
+
+	/**
+	 * 进关卡后是否要自动弹出帮助界面（读一次就清掉）
+	 *
+	 * 为什么放在 GameInstance 而不是主菜单直接弹：
+	 *   主菜单点完「开始游戏」马上切关，PlayerController 会被销毁重建，
+	 *   只有 GameInstance 的标记能跨过这次切关活下来。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Help")
+	bool ConsumePendingHelpPopup() { const bool bWas = bPendingHelpPopup; bPendingHelpPopup = false; return bWas; }
+
+	/** 标记"进关后自动弹一次帮助"（主菜单点开始游戏时设置） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Help")
+	void SetPendingHelpPopup(bool bPending) { bPendingHelpPopup = bPending; }
 
 	/**
 	 * 淡出 -> 切关卡 -> 淡入
@@ -382,12 +553,24 @@ protected:
 	UPROPERTY()
 	FCSCheckpointData CheckpointData;
 
+	/**
+	 * 跨关卡保留的能力快照
+	 *
+	 * 生命周期：能力变化时写入 → 切关/死亡重载后由玩家角色读走恢复 →
+	 * 只有"回到主界面 / 开新游戏"才清空。
+	 */
+	UPROPERTY()
+	FCSSavedAbilityState SavedAbilityState;
+
 	/** 关卡初始敌人状态（关卡加载后记录一次） */
 	UPROPERTY()
 	TArray<FCSLevelEnemyInitState> LevelEnemyInitStates;
 
 	/** 是否正在为死亡复活而重载关卡 */
 	bool bPendingRespawn = false;
+
+	/** 进关卡后是否自动弹出一次帮助界面（主菜单点「开始游戏」时置位） */
+	bool bPendingHelpPopup = false;
 
 	/** 已被永久击杀的敌人类（死亡复活时不再刷新） */
 	UPROPERTY()
@@ -401,6 +584,19 @@ protected:
 	 */
 	UPROPERTY()
 	TMap<TSubclassOf<AActor>, int32> LevelEnemyClassCounts;
+
+	/**
+	 * 显式声明为 BOSS 的敌人类
+	 *
+	 * 和 KilledEnemyClasses 的区别：
+	 *   KilledEnemyClasses  = 已经死了的类（运行时结果）
+	 *   DeclaredBossClasses = 被配置指定为 BOSS 的类（设计意图）
+	 *
+	 * 判定顺序是"先看设计意图"：声明过的类击杀即记录，
+	 * 没声明过的才回落到"独一份"规则。
+	 */
+	UPROPERTY()
+	TArray<TSubclassOf<AActor>> DeclaredBossClasses;
 
 	/** 待切换的目标关卡（完整包名） */
 	FString PendingLevelName;

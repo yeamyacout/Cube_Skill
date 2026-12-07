@@ -177,11 +177,16 @@ void ACS_BlackHoleActor::HandleCollapse()
 		Params.AddIgnoredActor(CasterActor);
 	}
 
+	// 同时查 Pawn 和 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams EnemyQueryTypes;
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
+
 	World->OverlapMultiByObjectType(
 		Overlaps,
 		GetActorLocation(),
 		FQuat::Identity,
-		FCollisionObjectQueryParams(ECC_Pawn),
+		FCollisionObjectQueryParams(EnemyQueryTypes),
 		FCollisionShape::MakeSphere(PullRadius),
 		Params);
 

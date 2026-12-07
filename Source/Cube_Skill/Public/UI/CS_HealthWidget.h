@@ -51,6 +51,15 @@ protected:
 	void HandleHealthPercentChanged(float HealthPercent);
 
 	/**
+	 * 搭一个默认血条布局（左上角深底红条）
+	 *
+	 * 只在"控件树完全是空的"时调用——也就是新建一个继承本类的
+	 * 空 Widget Blueprint 直接使用时。设计师想自己摆样式，
+	 * 在设计器里放好控件即可，这里不会再插手。
+	 */
+	void BuildDefaultLayout();
+
+	/**
 	 * 血条控件
 	 *
 	 * meta = (BindWidgetOptional)：

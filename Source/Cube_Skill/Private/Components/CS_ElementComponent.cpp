@@ -644,13 +644,18 @@ void UCS_ElementComponent::ExecuteExplosion(const FCSReactionRule& Rule,
 	}
 
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_ElementExplosion), false, Source);
+
+	// 同时查 Pawn 与 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams EnemyQueryTypes;
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	EnemyQueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
 	TArray<FOverlapResult> Overlaps;
 
 	World->OverlapMultiByObjectType(
 		Overlaps,
 		Source->GetActorLocation(),
 		FQuat::Identity,
-		FCollisionObjectQueryParams(ECC_Pawn),
+		FCollisionObjectQueryParams(EnemyQueryTypes),
 		FCollisionShape::MakeSphere(FMath::Max(1.f, Rule.Radius)),
 		QueryParams);
 

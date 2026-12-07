@@ -300,6 +300,11 @@ void ACS_TrailGroup::ApplyStunToEnemiesInTrail()
 		QueryParams.AddIgnoredActor(IgnoredActor.Get());
 	}
 
+	// 同时查 Pawn 和 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams QueryTypes;
+	QueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	QueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
+
 	const FCollisionShape Shape = FCollisionShape::MakeSphere(TrailDetectRadius);
 	TArray<FOverlapResult> Overlaps;
 
@@ -316,7 +321,7 @@ void ACS_TrailGroup::ApplyStunToEnemiesInTrail()
 		Overlaps.Reset();
 		if (!World->OverlapMultiByObjectType(
 			Overlaps, Mark->GetActorLocation(), FQuat::Identity,
-			FCollisionObjectQueryParams(ECC_Pawn), Shape, QueryParams))
+			FCollisionObjectQueryParams(QueryTypes), Shape, QueryParams))
 		{
 			continue;
 		}
@@ -366,6 +371,11 @@ void ACS_TrailGroup::ApplyTrailEffectToEnemies(FGameplayTag CubeTag)
 		QueryParams.AddIgnoredActor(IgnoredActor.Get());
 	}
 
+	// 同时查 Pawn 和 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams QueryTypes;
+	QueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	QueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
+
 	const FCollisionShape Shape = FCollisionShape::MakeSphere(TrailDetectRadius);
 	TArray<FOverlapResult> Overlaps;
 
@@ -383,7 +393,7 @@ void ACS_TrailGroup::ApplyTrailEffectToEnemies(FGameplayTag CubeTag)
 		Overlaps.Reset();
 		const bool bFound = World->OverlapMultiByObjectType(
 			Overlaps, Mark->GetActorLocation(), FQuat::Identity,
-			FCollisionObjectQueryParams(ECC_Pawn), Shape, QueryParams);
+			FCollisionObjectQueryParams(QueryTypes), Shape, QueryParams);
 
 		if (bFound)
 		{
@@ -505,6 +515,11 @@ void ACS_TrailGroup::ApplySlowToEnemiesInTrail()
 		QueryParams.AddIgnoredActor(IgnoredActor.Get());
 	}
 
+	// 同时查 Pawn 和 Enemy 通道：敌人胶囊用的是自定义 Enemy 通道
+	FCollisionObjectQueryParams QueryTypes;
+	QueryTypes.AddObjectTypesToQuery(ECC_Pawn);
+	QueryTypes.AddObjectTypesToQuery(ECC_GameTraceChannel1);
+
 	const FCollisionShape Shape = FCollisionShape::MakeSphere(TrailDetectRadius);
 	TArray<FOverlapResult> Overlaps;
 
@@ -521,7 +536,7 @@ void ACS_TrailGroup::ApplySlowToEnemiesInTrail()
 		Overlaps.Reset();
 		const bool bFound = World->OverlapMultiByObjectType(
 			Overlaps, Mark->GetActorLocation(), FQuat::Identity,
-			FCollisionObjectQueryParams(ECC_Pawn), Shape, QueryParams);
+			FCollisionObjectQueryParams(QueryTypes), Shape, QueryParams);
 
 		if (bFound)
 		{

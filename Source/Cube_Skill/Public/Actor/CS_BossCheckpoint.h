@@ -10,13 +10,14 @@ class UBoxComponent;
 class UStaticMeshComponent;
 class UNiagaraSystem;
 class UNiagaraComponent;
+class UArrowComponent;
 class ACS_EnemyCharacter;
 
 /**
  * Boss 房存档点
  *
  * 放在 Boss 房【门外】。玩家走进去就记录：
- *   · 复活位置（就是这块区域）
+ *   · 复活位置（由本 Actor 上的复活锚点决定，见 RespawnAnchor）
  *   · 玩家血量与已解锁方块
  *   · 这场 Boss（死亡后要满血复位）
  *
@@ -40,6 +41,15 @@ public:
 	/** 手动存档（玩家站在这里时用） */
 	UFUNCTION(BlueprintCallable, Category = "CS|BossCheckpoint")
 	void SaveCheckpoint(AActor* PlayerActor);
+
+	/**
+	 * 复活锚点的世界变换（脚底 + 朝向）
+	 *
+	 * 复活管理器按名字找到本存档点后读它，决定玩家复活后站哪、朝哪。
+	 * 和 ACS_Checkpoint 的同名接口语义完全一致，不要各自演化。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|BossCheckpoint")
+	FTransform GetRespawnTransform() const;
 
 protected:
 	virtual void BeginPlay() override;
@@ -78,6 +88,19 @@ protected:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|BossCheckpoint")
 	TObjectPtr<UStaticMeshComponent> IndicatorMesh;
 
+	/**
+	 * 复活位置锚点
+	 *
+	 * 玩家死亡后复活到这个箭头的世界位置与朝向，而不是"踩进触发盒那一刻"的位置。
+	 * 摆放方式：在关卡里选中 Boss 存档点，拖箭头调落点、转箭头调朝向。
+	 *
+	 * 语义是【脚底】：箭头放在地面，复活后角色的脚就踩在这个点。
+	 * 默认放在触发盒底面，所以直接摆在地面上就是对的。
+	 * 箭头只在编辑器可见（UArrowComponent 默认 bHiddenInGame = true），不影响画面。
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|BossCheckpoint|Respawn")
+	TObjectPtr<UArrowComponent> RespawnAnchor;
+
 	// ---------- 配置 ----------
 
 	/** 触发区半尺寸（cm） */
@@ -102,6 +125,16 @@ protected:
 	 */
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
 	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToActivate;
+
+	/**
+	 * 本房间的刷怪盒
+	 *
+	 * Boss 由刷怪盒动态生成时，BossesToActivate 拖不进去（编辑器里没有实例）。
+	 * 改成拖刷怪盒：音乐控制器靠这个字段判断"这个存档点管的是哪个房间"，
+	 * 从而实现打完 A 房就恢复背景音乐、进 B 房再重新开始。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|BossCheckpoint|Setup")
+	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> BossSpawnBoxes;
 
 	/** 是否每次进入都重新存档（false = 只存第一次，适合 Boss 房） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint")
@@ -141,6 +174,18 @@ protected:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|BossCheckpoint|Interact")
 	TSubclassOf<UUserWidget> PromptWidgetClass;
+
+public:
+	/**
+	 * 本存档点关联的 Boss 列表（只读）
+	 *
+	 * 音乐控制器等外部系统需要知道"这场战斗的 Boss 有哪些"，
+	 * 才能判断什么时候该结束战斗音乐。
+	 */
+	const TArray<TObjectPtr<ACS_EnemyCharacter>>& GetBossesToActivate() const { return BossesToActivate; }
+
+	/** 本存档点关联的刷怪盒（音乐控制器用这个判断房间归属） */
+	const TArray<TObjectPtr<class ACS_EnemyTriggerBox>>& GetBossSpawnBoxes() const { return BossSpawnBoxes; }
 
 private:
 	/** 是否已激活 */

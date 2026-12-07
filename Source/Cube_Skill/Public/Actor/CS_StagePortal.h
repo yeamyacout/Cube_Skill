@@ -25,7 +25,8 @@ class ACS_EnemyCharacter;
  *
  * 摆放方式：
  *   在每个关卡需要的位置放一个，然后在细节面板里指定：
- *     · BossActor   场景里的那个 BOSS（拖进来）
+ *     · BossClass   本关 BOSS 的【类】（敌人是运行时生成的时填这个）
+ *     · BossActor   场景里的那个 BOSS（BOSS 是直接摆出来的时拖这个）
  *     · NextLevelName  下一关路径
  */
 UCLASS()
@@ -79,8 +80,16 @@ protected:
 	 */
 	void EnsureBossBinding();
 
-	/** 从场景推断本关的 BOSS 类（实例上拖的 > 独一份规则 > 随便找一个） */
+	/** 从场景推断本关的 BOSS 类（配置的类 > 实例上拖的 > 独一份规则 > 随便找一个） */
 	void RefreshBossClassFromScene();
+
+	/**
+	 * 把 BOSS 类登记到 GameInstance 的"显式 BOSS 类"名单
+	 *
+	 * 不登记的话，运行时生成的敌人不在关卡初始快照里，
+	 * 击杀记录会被"独一份"规则挡掉，光圈永远不会激活。
+	 */
+	void RegisterBossClassWithGameInstance();
 
 	/** 把光圈复位成未激活（隐藏 + 关闭触发） */
 	void DeactivatePortal();
@@ -102,9 +111,23 @@ protected:
 	// ---------- 配置 ----------
 
 	/**
-	 * 本关的 BOSS
+	 * 本关 BOSS 的【类】（推荐用这个）
 	 *
-	 * 在关卡里把 BOSS 拖到这个字段上。
+	 * 为什么不再只靠 BossActor：
+	 *   敌人如果是运行时生成的（刷怪盒、蓝图 SpawnActor），场景里根本没有实例，
+	 *   BossActor 是场景引用，拖不进来。用类则完全没有这个限制：
+	 *   只要这个类被击败过，光圈就会激活。
+	 *
+	 * 这里填的类会被登记到 GameInstance 的"显式 BOSS 类"名单，
+	 * 否则运行时生成出来的敌人击杀记录会被"独一份"规则挡掉，光圈永远不亮。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Portal")
+	TSubclassOf<ACS_EnemyCharacter> BossClass;
+
+	/**
+	 * 本关的 BOSS（场景实例，旧配置方式）
+	 *
+	 * 兼容已经摆好的关卡：BOSS 直接摆在场景里时，把它拖到这个字段上。
 	 * 留空时 BeginPlay 会自动找场景里的敌人作为 BOSS。
 	 *
 	 * 注意：敌人会在玩家死亡时被整体销毁重建，
@@ -112,6 +135,17 @@ protected:
 	 */
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|Portal")
 	TObjectPtr<ACS_EnemyCharacter> BossActor;
+
+	/**
+	 * 产出 BOSS 的刷怪盒（Boss 由刷怪盒动态生成时用这个）
+	 *
+	 * 刷怪盒生成的 Boss 在编辑器里不存在实例，BossActor 拖不进去。
+	 * 把刷怪盒拖到这里，传送点会一直等到"盒子刷出的敌人被打死"才激活。
+	 *
+	 * 和 BossActor 二选一即可，都填时以刷怪盒为准。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|Portal")
+	TObjectPtr<class ACS_EnemyTriggerBox> BossSpawnBox;
 
 	/**
 	 * BOSS 的类（运行时缓存，用于重建后找回新实例）

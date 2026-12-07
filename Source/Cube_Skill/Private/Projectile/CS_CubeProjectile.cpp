@@ -470,8 +470,14 @@ void ACS_CubeProjectile::CheckNearbyEnemies()
 	TSet<ACS_EnemyCharacter*> UniqueEnemies;
 
 	// 敌方物体类型 + 轨迹点类型。轨迹点必须设成 ECC_WorldDynamic 才会被这里扫到。
+	//
+	// 注意必须同时查 Enemy 通道（ECC_GameTraceChannel1）：
+	// 敌人胶囊的 Object Type 已经改成这个自定义通道了
+	// （为了支持"只挡敌人不挡玩家"的物件），
+	// 只查 ECC_Pawn 会完全扫不到敌人——表现为"方块穿过去没伤害、雷电也不锁定"。
 	FCollisionObjectQueryParams ObjectParams;
 	ObjectParams.AddObjectTypesToQuery(ECC_Pawn);
+	ObjectParams.AddObjectTypesToQuery(ECC_GameTraceChannel1);
 	ObjectParams.AddObjectTypesToQuery(ECC_WorldDynamic);
 
 	for (const FDetectSphere& Sphere : DetectSpheres)

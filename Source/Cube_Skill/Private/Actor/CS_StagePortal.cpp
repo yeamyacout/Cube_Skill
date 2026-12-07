@@ -3,6 +3,7 @@
 
 #include "Actor/CS_StagePortal.h"
 
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/SphereComponent.h"
@@ -70,18 +71,31 @@ void ACS_StagePortal::BeginPlay()
 
 	TriggerVolume->OnComponentBeginOverlap.AddDynamic(this, &ACS_StagePortal::HandlePlayerEnter);
 
-	// 没指定 BOSS 就自动找场景里的敌人
-	if (!BossActor)
+	// 编辑器里选了 BOSS 类：直接用它，不需要场景里存在实例。
+	// 这是"敌人运行时生成"场景下的唯一可用配置方式。
+	if (BossClass)
 	{
+		BossClassCache = BossClass;
+		RegisterBossClassWithGameInstance();
+		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 按类锁定 BOSS: %s（不需要场景实例）"),
+			*BossClass->GetName());
+	}
+	else if (!BossActor)
+	{
+		// 没选类也没拖实例：退回自动查找（兼容老的摆放式关卡）
 		AutoFindBoss();
 	}
 
-	// 绑定 BOSS 的死亡事件
+	// 绑定 BOSS 的死亡事件（仅"场景里摆了 BOSS"时才有实例可绑）
 	if (BossActor)
 	{
 		// 记住 BOSS 的类：敌人会在玩家死亡时被销毁重建，
 		// 保存类才能在之后按类找回新的那只。
-		BossClassCache = BossActor->GetClass();
+		// 显式配了 BossClass 时以它为准，不被实例反推的类覆盖。
+		if (!BossClass)
+		{
+			BossClassCache = BossActor->GetClass();
+		}
 
 		if (UCS_HealthComponent* Health = BossActor->FindComponentByClass<UCS_HealthComponent>())
 		{
@@ -94,9 +108,11 @@ void ACS_StagePortal::BeginPlay()
 				*BossActor->GetName());
 		}
 	}
-	else
+	else if (!BossClass)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("[关卡出口] %s 没有指定 BOSS，光圈将保持隐藏"), *GetName());
+		// BossClass 也没配，说明这个光圈确实没指定任何 BOSS。
+		// （配了 BossClass 时不需要场景实例，这是正常状态，不该报警）
+		UE_LOG(LogTemp, Warning, TEXT("[关卡出口] %s 既没有 BossClass 也没有 BossActor，光圈将保持隐藏"), *GetName());
 	}
 }
 
@@ -149,6 +165,16 @@ void ACS_StagePortal::AutoFindBoss()
 		BossActor = Cast<ACS_EnemyCharacter>(FoundEnemies[0]);
 		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 自动找到 BOSS: %s（场景共 %d 个敌人）"),
 			BossActor ? *BossActor->GetName() : TEXT("None"), FoundEnemies.Num());
+
+		// 关键：把自动找到的 BOSS 类登记给 GameInstance。
+		// 不登记的话，它死亡时的击杀记录会被"独一份"规则拦掉
+		// （场景里同类的普通怪可能不止一个），
+		// 表现为"光圈亮了一下又被掐灭"。
+		if (BossActor)
+		{
+			BossClassCache = BossActor->GetClass();
+			RegisterBossClassWithGameInstance();
+		}
 	}
 }
 
@@ -248,6 +274,31 @@ void ACS_StagePortal::EnsureBossBinding()
 		return;
 	}
 
+	// ---------- 优先：配了刷怪盒就只看盒子 ----------
+	// 刷怪盒生成的 Boss 在编辑器里没有实例，也没法靠类名查击杀记录
+	// （同类的普通怪可能混在一起），直接问盒子最可靠。
+	if (IsValid(BossSpawnBox))
+	{
+		// 盒子还没触发（Boss 没刷出来）或 Boss 还活着 → 光圈保持关闭
+		const bool bBoxBossDead = BossSpawnBox->HasTriggered() && BossSpawnBox->IsEnemyDefeated();
+
+		if (bBoxBossDead)
+		{
+			if (!bPortalActive)
+			{
+				UE_LOG(LogTemp, Log, TEXT("[关卡出口] 刷怪盒 %s 的 Boss 已被击败，激活光圈"),
+					*BossSpawnBox->GetName());
+				ActivatePortal();
+			}
+		}
+		else if (bPortalActive)
+		{
+			DeactivatePortal();
+		}
+
+		return;
+	}
+
 	// 第一次运行时确定本关的 BOSS 类（按实例上拖的 BossActor，或自动找）
 	if (!BossClassCache)
 	{
@@ -286,7 +337,16 @@ void ACS_StagePortal::EnsureBossBinding()
 
 void ACS_StagePortal::RefreshBossClassFromScene()
 {
-	// 优先用实例上拖入的 BossActor
+	// ---------- 1. 编辑器里显式选的类：优先级最高 ----------
+	// 这条路径不要求场景里存在实例，所以运行时生成的 BOSS 也适用。
+	if (BossClass)
+	{
+		BossClassCache = BossClass;
+		RegisterBossClassWithGameInstance();
+		return;
+	}
+
+	// ---------- 2. 实例上拖入的 BossActor ----------
 	if (IsValid(BossActor))
 	{
 		BossClassCache = BossActor->GetClass();
@@ -335,6 +395,21 @@ void ACS_StagePortal::RefreshBossClassFromScene()
 		BossClassCache = FoundEnemies[0]->GetClass();
 		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 兜底取第一个敌人的类作为 BOSS: %s"),
 			*BossClassCache->GetName());
+	}
+}
+
+
+void ACS_StagePortal::RegisterBossClassWithGameInstance()
+{
+	if (!BossClass)
+	{
+		return;
+	}
+
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		// 幂等，可以每帧调；真正需要的只有 BeginPlay 那一次
+		GI->RegisterBossClass(BossClass);
 	}
 }
 

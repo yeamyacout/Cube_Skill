@@ -78,6 +78,15 @@ protected:
 	FName StartLevelName = TEXT("L_CursedPlateau3");
 
 	/**
+	 * 点「开始游戏」进关后是否自动弹出帮助界面
+	 *
+	 * 只在从主菜单开局时弹一次，换关卡 / 死亡复活都不会再弹，
+	 * 避免反复打断玩家。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|MainMenu")
+	bool bShowHelpOnStart = true;
+
+	/**
 	 * 开始游戏时是否清空存档进度
 	 *
 	 * 默认清空 = "新游戏"。如果以后要做「继续游戏」，把它关掉，

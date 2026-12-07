@@ -4,7 +4,11 @@
 #include "Components/CS_AbilityCollectionComponent.h"
 
 #include "Ability/CS_CubeAbilityDataAsset.h"
+#include "Engine/World.h"
+#include "Player/CS_GameInstance.h"
 #include "Projectile/CS_CubeProjectile.h"
+#include "UObject/Package.h"
+#include "UObject/UObjectGlobals.h"
 
 // 日志分类名保留在单个 cpp 里；unity build 会把多个 cpp 拼进同一编译单元，
 // 所以各文件的分类名必须互不相同（这里带 Collection 后缀）。
@@ -33,6 +37,21 @@ void UCS_AbilityCollectionComponent::BeginPlay()
 	if (!bAutoUnlockStartingAbilities)
 	{
 		return;
+	}
+
+	// 已经有跨关卡快照时绝对不能自动解锁。
+	// 解锁会立刻写穿到 GameInstance，等于用"测试配置"把玩家的真实进度覆盖掉；
+	// 随后玩家角色再从这份被污染的快照恢复，进度就真的丢了。
+	// 有快照时以快照为准，交给 ACS_PlayerCharacter::BeginPlay 去恢复。
+	if (UWorld* World = GetWorld())
+	{
+		if (const UCS_GameInstance* GI = World->GetGameInstance<UCS_GameInstance>())
+		{
+			if (GI->HasAbilityState())
+			{
+				return;
+			}
+		}
 	}
 
 	// 测试用：按编号顺序把目录里的能力解锁（解锁会立刻选中，最终停在最后一个）
@@ -103,6 +122,14 @@ bool UCS_AbilityCollectionComponent::GrantAbilityByNumber(int32 AbilityNumber, U
 	{
 		UE_LOG(LogCSAbilityCollection, Log, TEXT("获得能力：%s（编号 %d，%s）"),
 			*GetNameSafe(Ability), AbilityNumber, bNewlyUnlocked ? TEXT("新解锁") : TEXT("已拥有，仅刷新"));
+	}
+
+	// 新解锁时 SelectSlot -> BroadcastSelection 已经写穿过一次；
+	// 只有"同一格被刷新成别的资产"这种不广播的情况才需要在这里补一次，
+	// 否则每解锁一个能力会连打两条一样的进度日志。
+	if (!bNewlyUnlocked)
+	{
+		PersistAbilityStateToGameInstance();
 	}
 
 	return bNewlyUnlocked;
@@ -299,4 +326,176 @@ void UCS_AbilityCollectionComponent::BroadcastSelection()
 {
 	// 所有切换路径最后都走这里广播，保证"状态已改完"才通知外部。
 	OnSelectionChanged.Broadcast(SelectedSlotIndex, GetSelectedAbility());
+
+	// 选中变化也是一次"进度变化"：切关后要回到同一个能力上，
+	// 所以和获得能力一样，在状态定稿的这一刻写穿。
+	PersistAbilityStateToGameInstance();
+}
+
+
+// ==================== 跨关卡保留 ====================
+
+void UCS_AbilityCollectionComponent::PersistAbilityStateToGameInstance()
+{
+	if (!bPersistAcrossLevels)
+	{
+		return;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	UCS_GameInstance* GI = World->GetGameInstance<UCS_GameInstance>();
+	if (!GI)
+	{
+		return;
+	}
+
+	FCSSavedAbilityState State;
+	State.Slots.SetNum(SlotCount);
+	for (int32 Index = 0; Index < SlotCount; ++Index)
+	{
+		UCS_CubeAbilityDataAsset* Ability = GetAbilityInSlot(Index);
+
+		FCSSavedAbilitySlot& Slot = State.Slots[Index];
+
+		if (!IsValid(Ability))
+		{
+			continue;
+		}
+
+		// 记录解锁过哪几格：编号按槽位固定算出（下标 + 1），
+		// 它是唯一可靠的"解锁标记"——即使资产是运行时临时对象也能靠它重建。
+		Slot.AbilityNumber = Index + 1;
+
+		// 进程内的快路径（可能被 GC 置空，恢复端会校验）
+		Slot.Resolved = Ability;
+
+		/*
+		 * 只有"真实存在的资产"才记路径。
+		 *
+		 * 调试键 NewObject 出来的对象挂在 PIE 世界包上（Outer 是玩家控制器），
+		 * 它的路径切关后就失效了；把它记下来只会让恢复时白跑一次 TryLoad
+		 * 并留下一条加载失败的警告。
+		 */
+		const UPackage* Package = Ability->GetPackage();
+		if (Package
+			&& Package != GetTransientPackage()
+			&& !Package->HasAnyPackageFlags(PKG_PlayInEditor))
+		{
+			Slot.AssetPath = FSoftObjectPath(Ability);
+		}
+	}
+
+	// 选中态也一起存：玩家切关后应该回到同一个能力上，
+	// 而不是每次都退回基础白方块。
+	State.SelectedSlotIndex = SelectedSlotIndex;
+
+	GI->SaveAbilityState(State);
+}
+
+
+bool UCS_AbilityCollectionComponent::RestoreAbilityStateFromGameInstance()
+{
+	if (!bPersistAcrossLevels)
+	{
+		// 关掉保留时不打日志：这是正常配置（例如敌人身上的同款组件）
+		return false;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	UCS_GameInstance* GI = World->GetGameInstance<UCS_GameInstance>();
+	if (!GI || !GI->HasAbilityState())
+	{
+		// 没有快照 = 新档（或刚清过进度），保持出厂状态：三格全锁。
+		// 打一条 Log 而不是静默返回：排查"能力为什么没带过来"时就靠它区分
+		// "本来就没存"和"存了但恢复失败"。
+		UE_LOG(LogCSAbilityCollection, Log,
+			TEXT("没有可恢复的能力快照，保持三格全锁（%s）"),
+			GI ? TEXT("GameInstance 里没有解锁记录") : TEXT("拿不到 CS_GameInstance"));
+		return false;
+	}
+
+	const FCSSavedAbilityState& Saved = GI->GetAbilityState();
+
+	EnsureSlots();
+
+	// 逐格覆盖而不是整体赋值：EnsureSlots 保证长度恒为三格，
+	// 存档里长度异常（比如以后扩展成 4 格）时也不会把 Slots 弄乱。
+	//
+	// 每格三级解析，越往后越兜底（这是"能力切关消失"的修复核心）：
+	//   1) Resolved 还在——同进程内实时资产，直接拿来用，零开销；
+	//   2) 真实 DA 资产的路径还在——切关后重新加载，热重载 / 资产迁移也能跟上；
+	//   3) 只剩编号——调试键 NewObject 出来的临时资产已随上个世界一起销毁，
+	//      按编号重建一份内置默认能力，保证"调试解锁的能力"同样能跨关。
+	int32 RebuiltCount = 0;
+	for (int32 Index = 0; Index < SlotCount; ++Index)
+	{
+		if (!Saved.Slots.IsValidIndex(Index))
+		{
+			Slots[Index] = nullptr;
+			continue;
+		}
+
+		const FCSSavedAbilitySlot& SavedSlot = Saved.Slots[Index];
+
+		UCS_CubeAbilityDataAsset* Ability = SavedSlot.Resolved.Get();
+
+		if (!IsValid(Ability) && SavedSlot.AssetPath.IsValid())
+		{
+			Ability = Cast<UCS_CubeAbilityDataAsset>(SavedSlot.AssetPath.TryLoad());
+		}
+
+		if (!IsValid(Ability) && SavedSlot.AbilityNumber > 0)
+		{
+			// Outer 用组件自己：重建出来的资产要跟着玩家角色一起被引用，
+			// 否则下一帧就可能被 GC 收走。
+			Ability = UCS_CubeAbilityDataAsset::CreateDefaultAbility(this, SavedSlot.AbilityNumber);
+			++RebuiltCount;
+		}
+
+		Slots[Index] = Ability;
+	}
+
+	if (RebuiltCount > 0)
+	{
+		UE_LOG(LogCSAbilityCollection, Warning,
+			TEXT("%d 个能力是运行时临时资产（调试键解锁），原有的对象已随上个世界销毁，"
+				 "已按内置默认能力重建。要保留自定义配置请改用项目里的 DA 资产。"),
+			RebuiltCount);
+	}
+
+	// 选中槽位要校验：存档里那个格子可能已经空了（配置改动、资产被删），
+	// 这种情况退回基础白方块，而不是选中一个不存在的槽。
+	const bool bSelectedValid =
+		Saved.SelectedSlotIndex >= 0
+		&& Saved.SelectedSlotIndex < SlotCount
+		&& IsValid(Slots[Saved.SelectedSlotIndex].Get());
+
+	SelectedSlotIndex = bSelectedValid ? Saved.SelectedSlotIndex : -1;
+	LastSpecialSlotIndex = SelectedSlotIndex;
+
+	int32 UnlockedCount = 0;
+	for (const TObjectPtr<UCS_CubeAbilityDataAsset>& Slot : Slots)
+	{
+		if (Slot != nullptr)
+		{
+			++UnlockedCount;
+		}
+	}
+
+	UE_LOG(LogCSAbilityCollection, Log,
+		TEXT("已恢复跨关卡能力：解锁 %d 格，选中槽位 %d（%s）"),
+		UnlockedCount, SelectedSlotIndex,
+		bSelectedValid ? TEXT("沿用存档") : TEXT("存档选中失效，退回基础白方块"));
+
+	return true;
 }

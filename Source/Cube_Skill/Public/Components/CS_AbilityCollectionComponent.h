@@ -117,6 +117,30 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Ability")
 	void ResetAbilities();
 
+	// ---------- 跨关卡保留 ----------
+
+	/**
+	 * 把当前三格状态打到 GameInstance（切关 / 死亡重载后还能拿回来）
+	 *
+	 * 不需要手工调：解锁和切换选中都会自动写一次，保证"最后一次变化"永远被记住。
+	 * 这样就不必为"出口光圈切关""死亡重载""蓝图里 OpenLevel"每条离开路径各补一次保存。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Persist")
+	void PersistAbilityStateToGameInstance();
+
+	/**
+	 * 从 GameInstance 恢复三格状态
+	 *
+	 * @return 是否有可恢复的数据；false 表示这是新档，保持当前状态（三格全锁）
+	 *
+	 * 注意：恢复完成**不广播** OnSelectionChanged。
+	 * 原因是调用点在玩家角色的 BeginPlay 里，紧接着就会用
+	 * ApplyAbilityVisualSlot(..., bInstant=true) 和 RefreshAbilityGems() 做一次全量刷新；
+	 * 这里再广播一次只会让表现层重复播一遍切换动画。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Persist")
+	bool RestoreAbilityStateFromGameInstance();
+
 	// ---------- 查询 ----------
 
 	/** 某格的能力；未解锁或越界返回空 */
@@ -181,6 +205,15 @@ public:
 	/** 打开后在 Output Log 里打印获得 / 切换过程，排查用 */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Ability|Debug")
 	bool bLogDebug = false;
+
+	/**
+	 * 是否把能力状态跨关卡保留
+	 *
+	 * 只有玩家身上这份要开。以后敌人也挂这个组件（继承玩家能力）时必须关掉，
+	 * 否则敌人身上的空槽位会把玩家的进度覆盖成"全锁"。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|Ability|Persist")
+	bool bPersistAcrossLevels = true;
 
 protected:
 	/** 三格固定槽位；空指针 = 未获得 */

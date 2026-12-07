@@ -4,6 +4,7 @@
 #include "Characters/CS_EnemyCharacter.h"
 
 #include "AIController.h"
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Animation/AnimInstance.h"
 #include "BrainComponent.h"
 #include "BehaviorTree/BehaviorTreeComponent.h"
@@ -14,7 +15,7 @@
 #include "Engine/World.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/CS_ElementComponent.h"
-#include "Components/CS_AbilityCollectionComponent.h"
+#include "Actor/CS_AbilityPickup.h"
 #include "Ability/CS_CubeAbilityDataAsset.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "GAS/Abilities/CS_AbilitySystemComponent.h"
@@ -42,6 +43,19 @@ ACS_EnemyCharacter::ACS_EnemyCharacter()
 	CS_AbilitySystemComponent->SetIsReplicated(true);
 	//复制的模式
 	CS_AbilitySystemComponent->SetReplicationMode(EGameplayEffectReplicationMode::Minimal);
+
+	// 胶囊的 Object Type 设成自定义的「Enemy」通道（ECC_GameTraceChannel1）。
+	//
+	// 为什么需要：玩家和敌人的胶囊默认都是 ECC_Pawn，各种"只挡敌人不挡玩家"
+	// 的需求（坑陷阱盖板、边界围栏）光靠 Pawn 通道根本区分不开。
+	// 把敌人胶囊指到独立通道后，那些物件就能只 Block 这个通道。
+	//
+	// 注意：Object Type 改掉后，原本"对 Pawn 通道 Block"的物件不会再挡敌人，
+	// 所以需要挡敌人的地方都要改成对 Enemy 通道响应。
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionObjectType(ECC_GameTraceChannel1);
+	}
 }
 
 UAbilitySystemComponent* ACS_EnemyCharacter::GetAbilitySystemComponent() const
@@ -59,6 +73,23 @@ void ACS_EnemyCharacter::PostInitializeComponents()
 	SpawnLocationCache = GetActorLocation();
 	SpawnRotationCache = GetActorRotation();
 	bSpawnCacheValid = true;
+}
+
+bool ACS_EnemyCharacter::IsSpawnedByTriggerBox() const
+{
+	/*
+	 * 只看自己身上这个标记，绝不能用 Owner。
+	 * APawn::PossessedBy（引擎 Pawn.cpp:673）第一行就是 SetOwner(NewController)，
+	 * 刷怪盒生成完敌人会立刻 SpawnDefaultController()，Owner 当场被换成 AIController，
+	 * 所以"Owner 是刷怪盒"这个判据在 possession 之后 100% 失效。
+	 */
+	return bSpawnedByTriggerBox;
+}
+
+
+void ACS_EnemyCharacter::MarkSpawnedByTriggerBox()
+{
+	bSpawnedByTriggerBox = true;
 }
 
 void ACS_EnemyCharacter::SetCastingSkill(bool bCasting, UAnimMontage* InCastingMontage)
@@ -94,6 +125,14 @@ void ACS_EnemyCharacter::BeginPlay()
 {
 	Super::BeginPlay();
 
+	// 保险：蓝图里的胶囊体配置可能把 Object Type 又改回 Pawn，
+	// 这里运行时再强制一次，保证"只挡敌人"的物件能识别到敌人。
+	// （构造函数里设过一次，但蓝图序列化后会覆盖 C++ 默认值）
+	if (UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		Capsule->SetCollisionObjectType(ECC_GameTraceChannel1);
+	}
+
 	// 能力发放和 GAS 无关，放在 ASC 判空之前绑定，
 	// 免得某些没配 ASC 的小怪即使掉了能力也发不出去。
 	if (HealthComponent)
@@ -115,40 +154,92 @@ void ACS_EnemyCharacter::BeginPlay()
 
 void ACS_EnemyCharacter::HandleEnemyDeath(AActor* DamageCauser)
 {
-	// 没配"掉落什么"的敌人（小怪）直接跳过。
-	if (!GrantedAbility)
-	{
-		return;
-	}
-
-	// 只在服务器发：客户端自己销毁敌人时不应重复解锁。
+	// 只在服务器生成：客户端自己销毁敌人时不应重复刷出掉落物。
 	if (!HasAuthority())
 	{
 		return;
 	}
 
+	// 没配"掉什么"的敌人（小怪）直接跳过。
+	// 拾取物类没配也跳过 —— 两者缺任何一个都掉不出东西。
+	if (!GrantedAbility || !DeathPickupClass)
+	{
+		// 只配了一半的情况要报出来，否则会表现为"明明配了却不掉"，
+		// 而且没有任何提示，很难查。
+		if (GrantedAbility && !DeathPickupClass)
+		{
+			UE_LOG(LogCSAbilityGrant, Warning,
+				TEXT("%s 配了 GrantedAbility（%s）但没配 DeathPickupClass，"
+					 "死亡时不会掉任何拾取物。请在蓝图类默认值里指定 BP_AbilityPickup。"),
+				*GetName(), *GetNameSafe(GrantedAbility.Get()));
+		}
+		return;
+	}
+
 	// 按伤害归因约定，DamageCauser 是玩家角色而不是控制器
-	// （见 ELEMENT.md 3.4）；这里只认玩家角色，别的一律不发。
-	ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(DamageCauser);
+	// （见 ELEMENT.md 3.4）；这里只认玩家角色，别的一律不掉。
+	// 保留这个判断是有意的：被环境伤害 / 被别的怪打死不应白送能力。
+	const ACS_PlayerCharacter* Player = Cast<ACS_PlayerCharacter>(DamageCauser);
 	if (!Player)
 	{
 		return;
 	}
 
-	UCS_AbilityCollectionComponent* Collection = Player->FindComponentByClass<UCS_AbilityCollectionComponent>();
-	if (!Collection)
+	SpawnDeathPickup();
+}
+
+
+ACS_AbilityPickup* ACS_EnemyCharacter::SpawnDeathPickup()
+{
+	UWorld* World = GetWorld();
+	if (!World || !DeathPickupClass)
 	{
-		UE_LOG(LogCSAbilityGrant, Warning,
-			TEXT("%s 身上没有 CS 能力集合组件，无法发放 %s。"),
-			*GetNameSafe(Player), *GetNameSafe(GrantedAbility));
-		return;
+		return nullptr;
 	}
 
-	const bool bNewlyUnlocked = Collection->GrantAbility(GrantedAbility.Get());
+	// 掉落点：敌人的"脚底"再往上抬一点。
+	// 胶囊原点在中心，尸体倒地后中心可能已经在水平面以下，
+	// 直接用 GetActorLocation() 会让拾取盒一半埋进地板、触发区碰不到。
+	FVector SpawnLocation = GetActorLocation();
+	if (const UCapsuleComponent* Capsule = GetCapsuleComponent())
+	{
+		SpawnLocation.Z -= Capsule->GetScaledCapsuleHalfHeight();
+	}
+	SpawnLocation.Z += DeathPickupHeightOffset;
 
-	UE_LOG(LogCSAbilityGrant, Log, TEXT("%s 击杀 %s → 能力 %s（%s）"),
-		*GetNameSafe(Player), *GetNameSafe(this), *GetNameSafe(GrantedAbility.Get()),
-		bNewlyUnlocked ? TEXT("新解锁") : TEXT("已拥有"));
+	// 朝向不给：拾取物自己在自转，给个零朝向最省事
+	const FTransform SpawnTM(FRotator::ZeroRotator, SpawnLocation);
+
+	// SpawnActorDeferred 不接受 FActorSpawnParameters，
+	// 归属和碰撞处理都走它自己的参数列表（见下面的调用）。
+	ACS_AbilityPickup* Pickup = World->SpawnActorDeferred<ACS_AbilityPickup>(
+		DeathPickupClass, SpawnTM, this, nullptr,
+		ESpawnActorCollisionHandlingMethod::AlwaysSpawn);
+
+	if (!IsValid(Pickup))
+	{
+		UE_LOG(LogCSAbilityGrant, Warning,
+			TEXT("%s 死亡时生成掉落拾取物失败（%s）。"),
+			*GetName(), *GetNameSafe(DeathPickupClass.Get()));
+		return nullptr;
+	}
+
+	// 在 BeginPlay 之前把能力注入进去：一个 BP_AbilityPickup 蓝图
+	// 就能服务所有敌人，掉什么由敌人自己配。
+	Pickup->SetAbilityToGrant(GrantedAbility.Get());
+
+	// 必须配对调用，否则 Actor 会停在"构造完成但未 BeginPlay"的畸形状态。
+	//
+	// 缩放方式要和上面 SpawnActorDeferred 保持一致：FinishSpawning 默认是
+	// OverrideRootScale，会把根组件的缩放直接覆盖成 SpawnTM 的 1，
+	// 蓝图里把 PickupBox 放大过的实例就会瞬间缩回原始大小。
+	Pickup->FinishSpawning(SpawnTM, /*bIsDefaultTransform=*/false, /*InstanceDataCache=*/nullptr,
+		ESpawnActorScaleMethod::MultiplyWithRoot);
+
+	UE_LOG(LogCSAbilityGrant, Log, TEXT("%s 死亡，在 %s 掉落拾取物（能力 %s）"),
+		*GetName(), *SpawnLocation.ToCompactString(), *GetNameSafe(GrantedAbility.Get()));
+
+	return Pickup;
 }
 
 

@@ -5,10 +5,13 @@
 
 #include "AIController.h"
 #include "Actor/CS_ArenaBarrier.h"
+#include "Actor/CS_BossCheckpoint.h"
+#include "Actor/CS_Checkpoint.h"
 #include "Actor/CS_EnemyTriggerBox.h"
 #include "Characters/CS_EnemyCharacter.h"
 #include "Components/CS_HealthComponent.h"
 #include "Engine/World.h"
+#include "EngineUtils.h"
 #include "GameFramework/Character.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/SpringArmComponent.h"
@@ -92,6 +95,12 @@ void ACS_CheckpointManager::CaptureLevelEnemyStates()
 			continue;
 		}
 
+		// 刷怪盒运行时生成的敌人不进关卡快照，否则复活时会凭空刷回一只。
+		if (Enemy->IsSpawnedByTriggerBox())
+		{
+			continue;
+		}
+
 		FCSLevelEnemyInitState State;
 		State.EnemyClass = Enemy->GetClass();
 		State.Location = Enemy->GetActorLocation();
@@ -153,7 +162,11 @@ void ACS_CheckpointManager::RestorePlayerIfRespawning()
 
 	const FCSCheckpointData& Data = GI->GetCheckpoint();
 
-	Pawn->SetActorLocationAndRotation(Data.PlayerLocation, Data.PlayerRotation,
+	// 落点优先用读档点上策划摆的复活锚点（脚底），
+	// 找不到锚点才退回存档时记录的坐标——见 ResolveRespawnTransform。
+	const FTransform RespawnTM = ResolveRespawnTransform(Data);
+
+	Pawn->SetActorLocationAndRotation(RespawnTM.GetLocation(), RespawnTM.GetRotation().Rotator(),
 		/*bSweep=*/false, nullptr, ETeleportType::TeleportPhysics);
 
 	// 清掉出生时带的速度
@@ -176,7 +189,83 @@ void ACS_CheckpointManager::RestorePlayerIfRespawning()
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 重载完成，玩家已放回读档点 %s"),
-		*Data.PlayerLocation.ToCompactString());
+		*RespawnTM.GetLocation().ToCompactString());
+}
+
+
+void ACS_CheckpointManager::DestroyEnemiesSelectedByTriggerBoxes()
+{
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return;
+	}
+
+	// ---------- 1. 收集所有刷怪盒配置的敌人类 ----------
+	TArray<AActor*> FoundBoxes;
+	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyTriggerBox::StaticClass(), FoundBoxes);
+
+	TArray<ACS_EnemyTriggerBox*> Boxes;
+	TSet<UClass*> BoxClasses;
+	for (AActor* Actor : FoundBoxes)
+	{
+		ACS_EnemyTriggerBox* Box = Cast<ACS_EnemyTriggerBox>(Actor);
+		if (!IsValid(Box))
+		{
+			continue;
+		}
+
+		if (UClass* BoxClass = Box->GetEnemyClass())
+		{
+			BoxClasses.Add(BoxClass);
+			Boxes.Add(Box);
+		}
+	}
+
+	if (BoxClasses.Num() == 0)
+	{
+		// 关卡里没有刷怪盒（或都没配敌人）：没什么可清，直接走原来的复活流程
+		return;
+	}
+
+	// ---------- 2. 按类销毁场景里的敌人 ----------
+	// 用"类相等"而不是 IsA：盒子里选的是哪个类，就只清哪个类，
+	// 不会误伤它的子类（比如某个精英怪恰好继承了这个 BOSS 类）。
+	TArray<AActor*> FoundEnemies;
+	UGameplayStatics::GetAllActorsOfClass(World, ACS_EnemyCharacter::StaticClass(), FoundEnemies);
+
+	int32 DestroyedCount = 0;
+	for (AActor* Actor : FoundEnemies)
+	{
+		ACS_EnemyCharacter* Enemy = Cast<ACS_EnemyCharacter>(Actor);
+		if (!IsValid(Enemy))
+		{
+			continue;
+		}
+
+		if (!BoxClasses.Contains(Enemy->GetClass()))
+		{
+			continue;
+		}
+
+		// 先让对应的盒子忘掉它，避免盒子里留下已销毁的引用和失效的死亡委托
+		for (ACS_EnemyTriggerBox* Box : Boxes)
+		{
+			if (Box->GetSpawnedEnemy() == Enemy)
+			{
+				Box->ForgetSpawnedEnemy();
+			}
+		}
+
+		UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家死亡，销毁刷怪盒敌人 %s（类 %s）"),
+			*Enemy->GetName(), *Enemy->GetClass()->GetName());
+
+		Enemy->Destroy();
+		DestroyedCount++;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 刷怪盒类清场完成：配置 %d 个类，销毁 %d 个敌人"),
+		BoxClasses.Num(), DestroyedCount);
 }
 
 
@@ -254,6 +343,7 @@ void ACS_CheckpointManager::Tick(float DeltaSeconds)
 			if (Health->IsDead())
 			{
 				UE_LOG(LogTemp, Warning, TEXT("[复活管理] 检测到玩家已死亡但未触发复活，补触发"));
+				DestroyEnemiesSelectedByTriggerBoxes();
 				StartRespawnSequence();
 			}
 		}
@@ -273,6 +363,16 @@ void ACS_CheckpointManager::HandlePlayerDeath(AActor* DamageCauser)
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家死亡（来源: %s），开始复活流程"),
 		DamageCauser ? *DamageCauser->GetName() : TEXT("未知"));
+
+	// 死亡音效：放在布娃娃之前，玩家立刻听到反馈。
+	// 这里已经过了 bRespawning 守卫，不会因为重复广播而连响。
+	PlayDeathSound();
+
+	// 死亡瞬间先按刷怪盒配置的类清场。
+	// 必须放在复活流程（含兜底名单采集）之前：
+	// 采集名单时这些怪已经不在场上，就不会被原样重建，
+	// 也不会出现"复活后刷怪盒的 BOSS 还站在原位"的情况。
+	DestroyEnemiesSelectedByTriggerBoxes();
 
 	// 先倒 2 秒布娃娃再复活。
 	// bRespawning 在这里就置位，挡住后续重复的 OnDeath 广播。
@@ -597,6 +697,13 @@ void ACS_CheckpointManager::CheckVoidFall()
 		UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家掉出地图（Z=%.0f），开始复活流程"),
 			Pawn->GetActorLocation().Z);
 
+		// 坠落死亡也要有死亡音效：之前只有被打死才播，
+		// 摔死时玩家听不到任何"我死了"的反馈。
+		PlayDeathSound();
+
+		// 坠落死亡同样是"玩家死亡"，刷怪盒的敌人一视同仁地清掉
+		DestroyEnemiesSelectedByTriggerBoxes();
+
 		// 坠落死亡也走布娃娃，和被打死保持一致的观感。
 		// 注意：坠落到虚空时角色往往已经离地很远，
 		// 布娃娃会在半空中翻滚，这是预期表现。
@@ -682,6 +789,19 @@ void ACS_CheckpointManager::StartRespawnSequence()
 						continue;
 					}
 
+					/*
+					 * 刷怪盒生成的敌人不能进兜底名单。
+					 *
+					 * 兜底名单会在复活时被原样重建，于是"打死后敌人还在"；
+					 * 而刷怪盒那边也已经复位、准备重新刷一只，
+					 * 等于同一个位置会出现两只（重建的那只 + 重新触发刷出来的那只）。
+					 * 这类敌人只要被销毁、由盒子重新生成就够了。
+					 */
+					if (Enemy->IsSpawnedByTriggerBox())
+					{
+						continue;
+					}
+
 					FCSCheckpointEnemySnapshot Snapshot;
 					Snapshot.EnemyPath = FSoftObjectPath(Enemy);
 			Snapshot.EnemyClass = Enemy->GetClass();
@@ -695,7 +815,9 @@ void ACS_CheckpointManager::StartRespawnSequence()
 					Fallback.EnemiesToReset.Add(Snapshot);
 				}
 
-				UE_LOG(LogTemp, Log, TEXT("[复活管理] 兜底复活，收集到 %d 个敌人"), FoundEnemies.Num());
+				UE_LOG(LogTemp, Log,
+					TEXT("[复活管理] 兜底复活，场景内 %d 个敌人中收集到 %d 个（已排除刷怪盒临时怪）"),
+					FoundEnemies.Num(), Fallback.EnemiesToReset.Num());
 			}
 
 			GI->SaveCheckpoint(Fallback);
@@ -728,6 +850,94 @@ void ACS_CheckpointManager::StartRespawnSequence()
 }
 
 
+bool ACS_CheckpointManager::TryGetCheckpointAnchorTransform(FName CheckpointName, FTransform& OutAnchorTM) const
+{
+	// 旧存档没有这个字段，直接判失败走兜底
+	if (CheckpointName.IsNone())
+	{
+		return false;
+	}
+
+	UWorld* World = GetWorld();
+	if (!World)
+	{
+		return false;
+	}
+
+	// 只按名字匹配：死亡重载关卡后指针会失效，名字不会。
+	// 只在复活那一刻调用一次，不放进 Tick，遍历成本可以接受。
+	//
+	// 两类存档点没有共同基类（ACS_Checkpoint / ACS_BossCheckpoint），
+	// 所以各遍历一次；先找普通读档点，找不到再找 Boss 存档点。
+	for (TActorIterator<ACS_Checkpoint> It(World); It; ++It)
+	{
+		const ACS_Checkpoint* Checkpoint = *It;
+		if (!IsValid(Checkpoint) || Checkpoint->GetFName() != CheckpointName)
+		{
+			continue;
+		}
+
+		OutAnchorTM = Checkpoint->GetRespawnTransform();
+		return true;
+	}
+
+	for (TActorIterator<ACS_BossCheckpoint> It(World); It; ++It)
+	{
+		const ACS_BossCheckpoint* BossCheckpoint = *It;
+		if (!IsValid(BossCheckpoint) || BossCheckpoint->GetFName() != CheckpointName)
+		{
+			continue;
+		}
+
+		OutAnchorTM = BossCheckpoint->GetRespawnTransform();
+		return true;
+	}
+
+	return false;
+}
+
+
+FTransform ACS_CheckpointManager::ResolveRespawnTransform(const FCSCheckpointData& Data) const
+{
+	FTransform AnchorTM;
+	if (TryGetCheckpointAnchorTransform(Data.CheckpointActorName, AnchorTM))
+	{
+		// 锚点标的是脚底，SetActorLocation 要的是胶囊中心，所以抬一个半高。
+		// 半高优先问当前角色（可能在死亡过程中），没有就问默认角色的，
+		// 两者都拿不到才用人类角色常见值 88。
+		float HalfHeight = 88.f;
+
+		const APawn* Pawn = PlayerPawn.IsValid()
+			? PlayerPawn.Get()
+			: UGameplayStatics::GetPlayerPawn(this, 0);
+
+		if (Pawn)
+		{
+			HalfHeight = Pawn->GetSimpleCollisionHalfHeight();
+		}
+		else if (UWorld* World = GetWorld())
+		{
+			if (const AGameModeBase* GameMode = World->GetAuthGameMode())
+			{
+				if (const APawn* PawnCDO = GameMode->DefaultPawnClass
+					? GameMode->DefaultPawnClass->GetDefaultObject<APawn>()
+					: nullptr)
+				{
+					HalfHeight = PawnCDO->GetSimpleCollisionHalfHeight();
+				}
+			}
+		}
+
+		FTransform Result = AnchorTM;
+		Result.SetLocation(AnchorTM.GetLocation() + FVector(0.f, 0.f, HalfHeight));
+		return Result;
+	}
+
+	// 兜底：没有锚点（旧存档 / 换了关卡）就用踩进读档点那一刻记录的坐标
+	return FTransform(Data.PlayerRotation, Data.PlayerLocation);
+}
+
+
 void ACS_CheckpointManager::ExecuteRespawn()
 {
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
@@ -737,6 +947,12 @@ void ACS_CheckpointManager::ExecuteRespawn()
 	}
 
 	const FCSCheckpointData& Data = GI->GetCheckpoint();
+
+	// 落点优先用读档点上的复活锚点（策划摆的），没有才退回存档坐标。
+	// 这里在生成角色之前就算好：万一玩家已经不在场，SpawnActor 也要用它。
+	const FTransform RespawnTM = ResolveRespawnTransform(Data);
+	const FVector RespawnLoc = RespawnTM.GetLocation();
+	const FRotator RespawnRot = RespawnTM.GetRotation().Rotator();
 
 	APawn* Pawn = PlayerPawn.IsValid() ? PlayerPawn.Get() : UGameplayStatics::GetPlayerPawn(this, 0);
 	if (!Pawn)
@@ -763,7 +979,7 @@ void ACS_CheckpointManager::ExecuteRespawn()
 					{
 						NewPawn = GetWorld()->SpawnActor<APawn>(
 							GameMode->DefaultPawnClass,
-							Data.PlayerLocation, Data.PlayerRotation,
+							RespawnLoc, RespawnRot,
 							SpawnParams);
 					}
 				}
@@ -802,11 +1018,8 @@ void ACS_CheckpointManager::ExecuteRespawn()
 		UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家血量已重置"));
 	}
 
-	// 2. 瞬移到读档点
-	const FVector TargetLoc = Data.PlayerLocation;
-	const FRotator TargetRot = Data.PlayerRotation;
-
-	Pawn->SetActorLocationAndRotation(TargetLoc, TargetRot, /*bSweep=*/false, nullptr,
+	// 2. 瞬移到读档点的复活锚点
+	Pawn->SetActorLocationAndRotation(RespawnLoc, RespawnRot, /*bSweep=*/false, nullptr,
 		ETeleportType::TeleportPhysics);
 
 	// 清掉残留速度，否则复活瞬间会带着死亡时的冲量飞出去
@@ -839,7 +1052,7 @@ void ACS_CheckpointManager::ExecuteRespawn()
 		}
 	}
 
-	UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家已移动到 %s"), *TargetLoc.ToCompactString());
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家已移动到 %s"), *RespawnLoc.ToCompactString());
 
 	// 诊断：传送后确认相机确实跟着 Pawn 过来了。
 	// 如果相机世界位置还停在死亡点附近，说明相机没有重新附着到 Pawn，
@@ -944,6 +1157,14 @@ void ACS_CheckpointManager::ResetEnemies()
 			continue;   // 小怪死了照常重刷
 		}
 
+		// 刷怪盒临时怪的死亡不能记成"这个 BOSS 类已击杀"：
+		// 那会把关卡里真正摆好的同类 BOSS 也一起判成不复活。
+		// 盒子自己的 bEnemyDefeated 才是它的击杀记录。
+		if (Enemy->IsSpawnedByTriggerBox())
+		{
+			continue;
+		}
+
 		if (UCS_HealthComponent* Health = Enemy->FindComponentByClass<UCS_HealthComponent>())
 		{
 			if (Health->IsDead())
@@ -1043,14 +1264,12 @@ void ACS_CheckpointManager::ResetEnemies()
 		}
 	}
 
-	if (Plans.Num() == 0)
-	{
-		// 完全没有名单：只把现有的复位到出生点，不做重建
-		UE_LOG(LogTemp, Warning, TEXT("[复活管理] 没有可用的敌人名单，跳过敌人重载"));
-		return;
-	}
-
 	// ---------- 3.5 销毁现有全部敌人 ----------
+	// 这一步必须放在"没有名单就返回"之前。
+	// 之前它排在提前 return 之后，导致没有重建名单的关卡
+	// （纯刷怪盒关、初始快照里只剩已死 BOSS 的关）一只敌人都不会被销毁：
+	// 刷怪盒生成的敌人连同尸体一起留在场上，玩家复活后照样被追着打。
+	// 清场是无条件的，重建才取决于有没有名单。
 	// 旧对象连同一切残留状态一起消失，
 	// 后面生成出来的就是干净的，不需要再逐项清理击退/GAS/碰撞。
 	for (AActor* EnemyActor : ExistingEnemies)
@@ -1059,6 +1278,16 @@ void ACS_CheckpointManager::ResetEnemies()
 		{
 			EnemyActor->Destroy();
 		}
+	}
+
+	if (Plans.Num() == 0)
+	{
+		// 完全没有名单：清完场就结束，不做重建。
+		// 刷怪盒的怪已经在这轮销毁里没了，后面的 ResetTriggerBoxes 只负责重新武装。
+		UE_LOG(LogTemp, Warning,
+			TEXT("[复活管理] 没有可用的敌人名单，已销毁 %d 个旧敌人但不重建"),
+			ExistingEnemies.Num());
+		return;
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已销毁 %d 个旧敌人，按初始快照重建 %d 个"),
@@ -1135,4 +1364,18 @@ void ACS_CheckpointManager::RespawnPlayerNow()
 	}
 
 	StartRespawnSequence();
+}
+
+void ACS_CheckpointManager::PlayDeathSound()
+{
+	if (!DeathSound)
+	{
+		return;
+	}
+
+	// 2D 播放：这是给玩家自己的反馈音，
+	// 用 AtLocation 会受距离衰减，死后尸体位置一变音量就变了。
+	UGameplayStatics::PlaySound2D(this, DeathSound, DeathSoundVolume);
+
+	UE_LOG(LogTemp, Log, TEXT("[复活管理] 播放死亡音效：%s"), *DeathSound->GetName());
 }

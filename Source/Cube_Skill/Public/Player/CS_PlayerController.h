@@ -18,6 +18,9 @@ class UCS_CubeRotationComponent;
 class UCS_AbilityCollectionComponent;
 class ACS_EnemyCharacter;
 class UCS_PauseMenuWidget;
+class UCS_HelpWidget;
+class UCS_VictoryWidget;
+class UUserWidget;
 /**
  * 
  */
@@ -368,10 +371,65 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Pause")
 	bool IsPauseMenuOpen() const;
 
+	// ============================================================
+	//  帮助界面（P）
+	// ============================================================
+
+	/** P：打开 / 关闭帮助界面（打开时世界暂停） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Help")
+	void ToggleHelpUI();
+
+	/** 打开帮助界面并暂停世界（已打开、暂停菜单开着或正在加载关卡时忽略） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Help")
+	void OpenHelpUI();
+
+	/** 关闭帮助界面并恢复游戏 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Help")
+	void CloseHelpUI();
+
+	/** 帮助界面是否正开着 */
+	UFUNCTION(BlueprintPure, Category = "CS|Help")
+	bool IsHelpUIOpen() const;
+
+	// ============================================================
+	//  胜利界面（通关）
+	// ============================================================
+
+	/**
+	 * 打开胜利界面并暂停世界
+	 *
+	 * @param InMessage 正文；传空则用控件的默认文案
+	 * @return 是否成功打开（暂停菜单/帮助界面开着时会先收掉它们；正在加载时不弹）
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Victory")
+	bool ShowVictoryUI(const FText& InMessage);
+
+	/** 关闭胜利界面并恢复游戏 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Victory")
+	void HideVictoryUI();
+
+	/** 胜利界面是否正开着 */
+	UFUNCTION(BlueprintPure, Category = "CS|Victory")
+	bool IsVictoryUIOpen() const;
+
 protected:
 	/** 暂停界面控件类（填 WBP_PauseMenu 生成的类） */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
 	TSubclassOf<UCS_PauseMenuWidget> PauseMenuWidgetClass;
+
+	/**
+	 * 血量 UI 控件类（填 Widget_BP 生成的类，或 WBP_HealthBar）
+	 *
+	 * 留空则不显示血量条。
+	 * 控件在 BeginPlay 时创建并挂到视口，之后由控件自己订阅
+	 * HealthComponent 的百分比变化，不需要每帧刷新。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|HUD")
+	TSubclassOf<class UUserWidget> HealthWidgetClass;
+
+	/** 已创建的血量界面实例 */
+	UPROPERTY()
+	TObjectPtr<class UUserWidget> HealthWidget;
 
 	/** 主界面关卡名 */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
@@ -385,9 +443,39 @@ protected:
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause|Input")
 	TObjectPtr<UInputAction> PauseAction;
 
+	/** P 对应的输入动作（IA_Help）；留空则按约定路径 /Game/Player/Input/IA_Help 加载 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Help|Input")
+	TObjectPtr<UInputAction> HelpAction;
+
 	/** 暂停界面实例（持有引用，防止被 GC） */
 	UPROPERTY()
 	TObjectPtr<UCS_PauseMenuWidget> PauseMenuWidget;
+
+	/**
+	 * 帮助界面控件类
+	 *
+	 * 留空就用纯 C++ 的 UCS_HelpWidget：零配置可用，不依赖 Content 里的 WBP。
+	 * 想换皮肤时在蓝图里建 WBP 子类再填到这里。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Help")
+	TSubclassOf<UCS_HelpWidget> HelpWidgetClass;
+
+	/** 帮助界面实例（持有引用，防止被 GC） */
+	UPROPERTY()
+	TObjectPtr<UCS_HelpWidget> HelpWidget;
+
+	/**
+	 * 胜利界面控件类
+	 *
+	 * 留空就用纯 C++ 的 UCS_VictoryWidget：零配置可用，不依赖 Content 里的 WBP。
+	 * 想换皮肤时在蓝图里建 WBP 子类再填到这里。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|Victory")
+	TSubclassOf<UCS_VictoryWidget> VictoryWidgetClass;
+
+	/** 胜利界面实例（持有引用，防止被 GC） */
+	UPROPERTY()
+	TObjectPtr<UCS_VictoryWidget> VictoryWidget;
 
 private:
 	/** ESC 回调（Enhanced Input 与原生键绑定共用同一个签名） */
@@ -398,6 +486,29 @@ private:
 
 	/** 切换暂停界面所需的输入模式与鼠标光标 */
 	void ApplyPauseInputMode(bool bMenuOpen);
+
+	/**
+	 * 菜单类界面（暂停 / 帮助）共用的输入模式与鼠标光标
+	 *
+	 * 两套界面都要"GUI 优先、鼠标可见、世界已暂停"，只有焦点控件不同，
+	 * 所以抽成一个函数：改一处两边都生效，不会出现一边能点一边点不动。
+	 */
+	void ApplyMenuInputMode(bool bOpen, UUserWidget* FocusWidget);
+
+	/** P 键回调（Enhanced Input 的 Started 事件） */
+	void HandleHelpAction();
+
+	/**
+	 * 注册 P 键
+	 *
+	 * 和 ESC 一样走 Enhanced Input：键位在 IMC_Move 里配置，
+	 * 改键不用重编译。IA_Help 必须勾选 bTriggerWhenPaused，
+	 * 否则打开帮助（世界已暂停）后按 P 会被引擎直接丢弃。
+	 */
+	void SetupHelpInput(UEnhancedInputComponent* EnhancedInputComponent);
+
+	/** 关卡开始时消费 GameInstance 的"自动弹帮助"请求 */
+	void OpenPendingHelpUI();
 
 	/** 注册 ESC 绑定（优先 Enhanced Input，缺失时退回原生键） */
 	void SetupPauseInput(UEnhancedInputComponent* EnhancedInputComponent);

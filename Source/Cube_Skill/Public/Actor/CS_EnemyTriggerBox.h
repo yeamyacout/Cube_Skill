@@ -50,6 +50,25 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|EnemyTrigger")
 	ACS_EnemyCharacter* GetSpawnedEnemy() const { return SpawnedEnemy; }
 
+	/**
+	 * 这个盒子配置要刷的敌人类
+	 *
+	 * 玩家死亡时按它清场：凡是这个类的敌人都算这个盒子的怪，全部销毁。
+	 * 没配置时返回 nullptr。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|EnemyTrigger")
+	UClass* GetEnemyClass() const { return EnemyClass.Get(); }
+
+	/**
+	 * 敌人被外部（复活管理器）销毁后调用，清掉本盒对它的引用
+	 *
+	 * 不清会留下一个已销毁的野指针：虽然 IsValid 能挡住直接使用，
+	 * 但死亡委托还挂在旧对象上，重置时容易踩到失效回调。
+	 * bTriggered 不动 —— 复位成"可再次触发"由 ResetForRespawn 负责。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|EnemyTrigger")
+	void ForgetSpawnedEnemy();
+
 	/** 生成的敌人是否已被击败（击败后本盒永久失效） */
 	UFUNCTION(BlueprintPure, Category = "CS|EnemyTrigger")
 	bool IsEnemyDefeated() const { return bEnemyDefeated; }

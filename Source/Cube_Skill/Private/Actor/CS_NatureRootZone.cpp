@@ -249,6 +249,8 @@ bool ACS_NatureRootZone::IsPlayerOverlappingSphere() const
 
 	FCollisionObjectQueryParams ObjectQuery;
 	ObjectQuery.AddObjectTypesToQuery(ECC_Pawn);
+	// 敌人胶囊用的是自定义 Enemy 通道，只查 Pawn 会漏掉敌人
+	ObjectQuery.AddObjectTypesToQuery(ECC_GameTraceChannel1);
 
 	FCollisionQueryParams QueryParams(SCENE_QUERY_STAT(CS_NatureRootSphere), false, this);
 	QueryParams.AddIgnoredActor(this);

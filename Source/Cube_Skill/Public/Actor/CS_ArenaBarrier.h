@@ -119,6 +119,19 @@ protected:
 	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
 	TArray<TObjectPtr<ACS_EnemyCharacter>> BossesToManage;
 
+	/**
+	 * 本房间的刷怪盒（Boss 由刷怪盒动态生成时用这个）
+	 *
+	 * 为什么需要它：刷怪盒踩点生成的 Boss 在编辑器里不存在那个实例，
+	 * BossesToManage 没法拖进去。改成拖"刷怪盒"——盒子本身是关卡里摆好的，
+	 * 墙直接问盒子"你生成的敌人死了没"即可。
+	 *
+	 * 和 BossesToManage 可以只填一个，也可以都填；
+	 * 都填时要求两边都满足才算战斗结束。
+	 */
+	UPROPERTY(EditInstanceOnly, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	TArray<TObjectPtr<class ACS_EnemyTriggerBox>> BossSpawnBoxes;
+
 	/** 空气墙半尺寸（cm）：厚度写小一点，宽度/高度对齐门洞 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Shape", meta = (Units = "cm"))
 	FVector BarrierExtent = FVector(20.f, 300.f, 250.f);
@@ -136,6 +149,19 @@ protected:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
 	bool bLinkWithOtherBarriers = true;
+
+	/**
+	 * 永久阻挡模式（地图边界墙用）
+	 *
+	 * 开启后：
+	 *   · 关卡一开始墙就是升起的，堵住出口
+	 *   · 不再响应玩家进出触发区，也不会因为 Boss 死亡而解除
+	 *   · 不受 bLinkWithOtherBarriers 影响
+	 *
+	 * 用途：防止玩家跑出地图边界。和 Boss 房那种"进房锁、杀完解"的墙是两种情况。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Setup")
+	bool bAlwaysBlock = false;
 
 	/** 在视口里画出触发区（橙）与空气墙（红），调位置用 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|ArenaBarrier|Debug")
@@ -157,6 +183,18 @@ private:
 	bool bBossDefeated = false;
 
 	// ---------- BOSS 战斗音乐 ----------
+
+	/**
+	 * 是否由空气墙自己管理战斗音乐
+	 *
+	 * 默认关闭：音乐统一交给 CS_MusicController 管理。
+	 * 两个地方都切战斗音乐会互相覆盖——实测表现为
+	 * "战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
+	 *
+	 * 老关卡想继续用空气墙这套逻辑，把它打开即可。
+	 */
+	UPROPERTY(EditAnywhere, Category = "CS|ArenaBarrier|Music")
+	bool bManageMusic = false;
 
 	/**
 	 * BOSS 战音乐（进房时淡入）

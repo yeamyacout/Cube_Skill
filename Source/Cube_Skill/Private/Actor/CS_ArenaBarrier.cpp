@@ -4,6 +4,7 @@
 #include "Actor/CS_ArenaBarrier.h"
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Actor/CS_EnemyTriggerBox.h"
 #include "Components/BoxComponent.h"
 #include "Components/CS_HealthComponent.h"
 #include "Components/AudioComponent.h"
@@ -36,6 +37,9 @@ ACS_ArenaBarrier::ACS_ArenaBarrier()
 	BarrierWall->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 	BarrierWall->SetCollisionResponseToAllChannels(ECR_Ignore);
 	BarrierWall->SetCollisionResponseToChannel(ECC_Pawn, ECR_Block);
+	// 敌人胶囊的 Object Type 是自定义的 Enemy 通道（不是 Pawn），
+	// 只 Block Pawn 会把敌人漏掉——表现为 Boss 能被推出房间。
+	BarrierWall->SetCollisionResponseToChannel(ECC_GameTraceChannel1, ECR_Block);
 	BarrierWall->SetGenerateOverlapEvents(false);
 	BarrierWall->SetHiddenInGame(true);
 
@@ -73,6 +77,25 @@ void ACS_ArenaBarrier::BeginPlay()
 
 	RefreshBarrier();
 
+	// 地图边界墙：关卡一开始就挡住，之后不再升降。
+	// 这类墙不响应触发区，也不等 Boss 死亡——
+	// 它唯一的作用就是防止玩家走出地图。
+	if (bAlwaysBlock)
+	{
+		// 触发区对边界墙没有意义，关掉避免误触发升降逻辑
+		if (TriggerBox)
+		{
+			TriggerBox->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+			TriggerBox->SetGenerateOverlapEvents(false);
+		}
+
+		bBarrierUp = true;
+		RefreshBarrier();
+
+		UE_LOG(LogTemp, Log, TEXT("[空气墙] %s 为地图边界墙，已常驻阻挡"), *GetName());
+		return;
+	}
+
 	// Boss 一开始在房间里站着不动，等玩家进 Boss 存档点后才行动。
 	// 一关多个 Boss 房时，每个房间的墙填自己的 Boss，互不干扰。
 	if (BossesToManage.Num() > 0)
@@ -98,16 +121,22 @@ void ACS_ArenaBarrier::BeginPlay()
 	// 如果每个都用自己的音频组件播同一首环境音乐，
 	// 就会出现"N 份音乐叠在一起响"，进出 BOSS 房时也很难统一静音。
 	// 交给 GameInstance 后全关只有一份，状态统一。
-	if (ExplorationMusic)
+	//
+	// 由 CS_MusicController 统一管理音乐时（bManageMusic = false），
+	// 这里什么都不做，避免两套系统各播一份背景音乐。
+	if (bManageMusic)
 	{
-		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+		if (ExplorationMusic)
 		{
-			GI->SetExplorationMusic(ExplorationMusic, MusicFadeInTime, ExplorationMusicVolume);
+			if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+			{
+				GI->SetExplorationMusic(ExplorationMusic, MusicFadeInTime, ExplorationMusicVolume);
+			}
 		}
-	}
-	else
-	{
-		UE_LOG(LogTemp, Warning, TEXT("[空气墙] %s 没有配置 Exploration Music，不会播放环境音乐"), *GetName());
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[空气墙] %s 没有配置 Exploration Music，不会播放环境音乐"), *GetName());
+		}
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[空气墙] %s 就绪，触发区 %s，墙面尺寸 %s，负责 Boss %d 个"),
@@ -129,37 +158,65 @@ void ACS_ArenaBarrier::Tick(float DeltaSeconds)
 	// 每帧检查本墙负责的 Boss 是不是都被打死了。
 	// 用查击杀记录而不是 OnDeath 绑定：敌人会在玩家死亡时整体销毁重建，
 	// 旧绑定跟着消失，重建后的新 Boss 死亡时墙收不到通知。
-	if (!bBossDefeated && BossesToManage.Num() > 0)
+	if (!bBossDefeated && (BossesToManage.Num() > 0 || BossSpawnBoxes.Num() > 0))
 	{
-		if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+		bool bAllKilled = true;
+
+		// ---- 1. 静态摆放的 Boss：查击杀记录 ----
+		if (BossesToManage.Num() > 0)
 		{
-			bool bAllKilled = true;
-			for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossesToManage)
+			if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
 			{
-				if (!IsValid(Boss))
+				for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossesToManage)
 				{
-					// 指针暂时失效（可能正在重建），当作还没打完，下一帧再看
+					if (!IsValid(Boss))
+					{
+						// 指针暂时失效（可能正在重建），当作还没打完，下一帧再看
+						bAllKilled = false;
+						continue;
+					}
+
+					// 查这个 Boss 的类有没有留下击杀记录。
+					// 用类而不是实例：玩家死亡后 Boss 会被销毁重建，
+					// 实例换了但类不变，记录仍然有效。
+					if (!GI->IsEnemyKilled(Boss->GetClass()))
+					{
+						bAllKilled = false;
+						break;
+					}
+				}
+			}
+		}
+
+		// ---- 2. 刷怪盒生成的 Boss：直接问盒子 ----
+		// 盒子内部已处理"还没刷出来"和"刷出来被打死"两种情况。
+		if (bAllKilled && BossSpawnBoxes.Num() > 0)
+		{
+			for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : BossSpawnBoxes)
+			{
+				if (!IsValid(Box))
+				{
 					bAllKilled = false;
 					continue;
 				}
 
-				// 查这个 Boss 的类有没有留下击杀记录。
-				// 用类而不是实例：玩家死亡后 Boss 会被销毁重建，
-				// 实例换了但类不变，记录仍然有效。
-				if (!GI->IsEnemyKilled(Boss->GetClass()))
+				// 没触发过（Boss 还没刷出来）不算打完，
+				// 否则玩家一进房间墙就没了。
+				if (!Box->HasTriggered() || !Box->IsEnemyDefeated())
 				{
 					bAllKilled = false;
 					break;
 				}
 			}
+		}
 
-			if (bAllKilled)
-			{
-				bBossDefeated = true;
-				LowerBarrier();
-				UE_LOG(LogTemp, Log, TEXT("[空气墙] 本房间的 %d 个 Boss 全部被击败，解除阻挡"),
-					BossesToManage.Num());
-			}
+		if (bAllKilled)
+		{
+			bBossDefeated = true;
+			LowerBarrier();
+			UE_LOG(LogTemp, Log,
+				TEXT("[空气墙] %s 本房间 Boss 全部被击败（静态 %d，刷怪盒 %d），解除阻挡"),
+				*GetName(), BossesToManage.Num(), BossSpawnBoxes.Num());
 		}
 	}
 
@@ -240,6 +297,12 @@ bool ACS_ArenaBarrier::IsInsideRoom(const FVector& WorldLocation) const
 
 void ACS_ArenaBarrier::RaiseBarrier()
 {
+	// 边界墙已经在 BeginPlay 里一直挡着，不走这套升降流程
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	if (bBarrierUp || bBossDefeated)
 	{
 		// 加日志方便排查"为什么不响"：
@@ -270,6 +333,12 @@ void ACS_ArenaBarrier::RaiseBarrier()
 
 void ACS_ArenaBarrier::LowerBarrier()
 {
+	// 地图边界墙永远不解除：它挡的是地图外，不是某个房间
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	if (!bBarrierUp)
 	{
 		return;
@@ -292,6 +361,12 @@ void ACS_ArenaBarrier::LowerBarrier()
 
 void ACS_ArenaBarrier::ResetBarrierForRespawn()
 {
+	// 地图边界墙不受复活影响，一直挡着
+	if (bAlwaysBlock)
+	{
+		return;
+	}
+
 	// 玩家死亡复活：战斗从头开始，音乐也从头开始。
 	//   1) 墙落下，让玩家能重新走进来触发
 	//   2) BOSS 音乐停掉（走 Stop 真正停止，不是设音量 0 —— 那会留下实例叠音）
@@ -313,7 +388,8 @@ void ACS_ArenaBarrier::ResetBarrierForRespawn()
 			for (AActor* Actor : Found)
 			{
 				ACS_ArenaBarrier* Other = Cast<ACS_ArenaBarrier>(Actor);
-				if (Other && Other != this && Other->bLinkWithOtherBarriers)
+				// 边界墙不跟着房间复位
+				if (Other && Other != this && Other->bLinkWithOtherBarriers && !Other->bAlwaysBlock)
 				{
 					Other->bBarrierUp = false;
 					Other->RefreshBarrier();
@@ -326,6 +402,14 @@ void ACS_ArenaBarrier::ResetBarrierForRespawn()
 
 void ACS_ArenaBarrier::PlayBossMusic()
 {
+	// 音乐默认交给 CS_MusicController 统一管理。
+	// 这里再切一次会和它打架：实测表现为
+	// "战斗音乐刚响起，一秒后被空气墙配的背景音乐顶掉"。
+	if (!bManageMusic)
+	{
+		return;
+	}
+
 	// 全关只有一份音乐，交给 GameInstance。
 	// 这样多个空气墙不会各播一份，进出 BOSS 房也能统一切换。
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
@@ -354,6 +438,11 @@ void ACS_ArenaBarrier::PlayBossMusic()
 
 void ACS_ArenaBarrier::StopBossMusic()
 {
+	if (!bManageMusic)
+	{
+		return;
+	}
+
 	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
 	if (!GI)
 	{
@@ -382,7 +471,8 @@ void ACS_ArenaBarrier::ApplyToAllBarriers(bool bRaise)
 	{
 		ACS_ArenaBarrier* Other = Cast<ACS_ArenaBarrier>(Actor);
 		// 跳过自己，避免递归（自己已经处理过了）
-		if (!Other || Other == this || !Other->bLinkWithOtherBarriers)
+		// 也跳过地图边界墙：它们常驻阻挡，不应该被房间的升降带着走
+		if (!Other || Other == this || !Other->bLinkWithOtherBarriers || Other->bAlwaysBlock)
 		{
 			continue;
 		}

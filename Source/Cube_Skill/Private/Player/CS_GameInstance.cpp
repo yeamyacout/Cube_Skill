@@ -5,6 +5,7 @@
 
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "AssetRegistry/IAssetRegistry.h"
+#include "Ability/CS_CubeAbilityDataAsset.h"
 #include "Components/AudioComponent.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -39,8 +40,8 @@ UCS_GameInstance::UCS_GameInstance()
 	// 关卡显示名的默认值：GameInstance 是纯 C++ 类，没有地方在编辑器里配，
 	// 所以内置一份，用户在 BP_GameInstance 里加同名 key 就能覆盖。
 	LevelDisplayNames.Add(TEXT("L_CursedPlateau3"), NSLOCTEXT("CSLevel", "L_CursedPlateau3", "诅咒高原"));
-	LevelDisplayNames.Add(TEXT("L_DwarvenThrone1"), NSLOCTEXT("CSLevel", "L_DwarvenThrone1", "矮人王座"));
-	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "暗黑城堡"));
+	LevelDisplayNames.Add(TEXT("L_DwarvenThrone1"), NSLOCTEXT("CSLevel", "L_DwarvenThrone1", "雷霆王座"));
+	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "猩红炼狱"));
 	LevelDisplayNames.Add(TEXT("L_MainMenu"), NSLOCTEXT("CSLevel", "L_MainMenu", "主菜单"));
 	LevelDisplayNames.Add(TEXT("TestMap"), NSLOCTEXT("CSLevel", "TestMap", "测试关卡"));
 }
@@ -90,13 +91,50 @@ void UCS_GameInstance::SavePlayerState(const FCSSavedPlayerState& InState)
 void UCS_GameInstance::ClearPlayerState()
 {
 	SavedPlayerState = FCSSavedPlayerState();
-	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空玩家状态"));
+
+	// 能力进度也是"玩家进度"的一部分：回到主界面 / 开新游戏时必须一起清。
+	// 切关卡不清这里——那正是要保留的东西，所以只能在这个"放弃进度"的入口清。
+	SavedAbilityState = FCSSavedAbilityState();
+
+	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空玩家状态（含能力进度）"));
 }
 
 void UCS_GameInstance::ClearCheckpoint()
 {
 	CheckpointData = FCSCheckpointData();
 	UE_LOG(LogTemp, Log, TEXT("[关卡流程] 已清空读档点"));
+}
+
+
+void UCS_GameInstance::SaveAbilityState(const FCSSavedAbilityState& InState)
+{
+	SavedAbilityState = InState;
+
+	// 只统计有解锁记录的格子：临时资产切关后指针会被 GC 置空，
+	// 但 AbilityNumber 还在，所以不能靠"指针非空"来数。
+	int32 UnlockedCount = 0;
+	for (const FCSSavedAbilitySlot& Slot : SavedAbilityState.Slots)
+	{
+		if (Slot.IsUnlocked())
+		{
+			++UnlockedCount;
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[能力进度] 已记录：解锁 %d 格，选中槽位 %d"),
+		UnlockedCount, SavedAbilityState.SelectedSlotIndex);
+}
+
+
+void UCS_GameInstance::ClearAbilityState()
+{
+	if (!HasAbilityState())
+	{
+		return;
+	}
+
+	SavedAbilityState = FCSSavedAbilityState();
+	UE_LOG(LogTemp, Log, TEXT("[能力进度] 已清空（下一关从三格全锁开始）"));
 }
 
 
@@ -107,9 +145,14 @@ void UCS_GameInstance::MarkEnemyKilled(TSubclassOf<AActor> EnemyClass)
 		return;
 	}
 
+	// 显式声明为 BOSS 的类无条件记录。
+	// 运行时生成的敌人不在关卡初始快照里，会被下面的"独一份"规则挡掉，
+	// 所以必须先看这份声明（传送阵/空气墙在 BeginPlay 里登记）。
+	const bool bDeclaredBoss = IsDeclaredBossClass(EnemyClass);
+
 	// 只有"独一份"的类才算 BOSS：小怪死了要重刷，不能记成永久击杀。
 	// 关卡初始信息还没采集到的时候不判断（放过），等采集后自然能区分。
-	if (LevelEnemyClassCounts.Num() > 0)
+	if (!bDeclaredBoss && LevelEnemyClassCounts.Num() > 0)
 	{
 		const int32* Count = LevelEnemyClassCounts.Find(EnemyClass);
 		if (!Count || *Count > 1)
@@ -140,6 +183,43 @@ void UCS_GameInstance::ClearKilledEnemies()
 {
 	KilledEnemyClasses.Reset();
 	UE_LOG(LogTemp, Log, TEXT("[击杀记录] 已清空"));
+}
+
+
+void UCS_GameInstance::RegisterBossClass(TSubclassOf<AActor> EnemyClass)
+{
+	if (!EnemyClass)
+	{
+		return;
+	}
+
+	// 幂等：多个传送阵/空气墙可能声明同一个类，重复登记没有意义
+	if (DeclaredBossClasses.Contains(EnemyClass))
+	{
+		return;
+	}
+
+	DeclaredBossClasses.Add(EnemyClass);
+	UE_LOG(LogTemp, Log, TEXT("[BOSS 类] 已登记 %s：击杀会被记录（不受独一份规则约束）"),
+		*EnemyClass->GetName());
+}
+
+
+bool UCS_GameInstance::IsDeclaredBossClass(TSubclassOf<AActor> EnemyClass) const
+{
+	return EnemyClass && DeclaredBossClasses.Contains(EnemyClass);
+}
+
+
+void UCS_GameInstance::ClearDeclaredBossClasses()
+{
+	if (DeclaredBossClasses.Num() == 0)
+	{
+		return;
+	}
+
+	DeclaredBossClasses.Reset();
+	UE_LOG(LogTemp, Log, TEXT("[BOSS 类] 登记已清空"));
 }
 
 
@@ -296,6 +376,11 @@ void UCS_GameInstance::TravelToLevel(const FString& LevelName)
 
 	bTravelling = true;
 	PendingLevelName = MapPackageName;
+
+	// 清掉上一关登记的 BOSS 类：新关卡里的传送阵/空气墙会在 BeginPlay 重新登记。
+	// 不清的话，上一关的配置会残留，可能把下一关里同类的普通怪也当成 BOSS 记录。
+	ClearDeclaredBossClasses();
+
 	LoadingStartSeconds = FPlatformTime::Seconds();
 	LoadingDisplayedProgress = 0.f;
 	LoadingTotalPackages = 0;
