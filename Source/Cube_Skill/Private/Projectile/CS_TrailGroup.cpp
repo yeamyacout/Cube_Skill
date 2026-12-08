@@ -12,6 +12,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "GameFramework/Pawn.h"
 #include "NiagaraComponent.h"
+#include "NiagaraFunctionLibrary.h"
 #include "NiagaraTypes.h"
 #include "NiagaraSystem.h"
 #include "Projectile/CS_CubeProjectile.h"
@@ -43,6 +44,17 @@ void ACS_TrailGroup::BeginPlay()
 
 void ACS_TrailGroup::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	// 附加特效组件挂在样条 Actor 上，如果 Actor 还活着就顺手收掉，
+	// 避免"路径没了、附加电弧还挂在天上"。
+	for (const TWeakObjectPtr<UNiagaraComponent>& WeakComp : PathExtraFXComps)
+	{
+		if (UNiagaraComponent* Comp = WeakComp.Get())
+		{
+			Comp->DestroyComponent();
+		}
+	}
+	PathExtraFXComps.Reset();
+
 	if (UWorld* World = GetWorld())
 	{
 		World->GetTimerManager().ClearAllTimersForObject(this);
@@ -108,8 +120,97 @@ void ACS_TrailGroup::SetPathTriggeredVisual(
 }
 
 
+void ACS_TrailGroup::SetPathExtraVisual(
+	UNiagaraSystem* InFX,
+	float InFXScale,
+	float InSideOffset,
+	bool bInOverrideTint,
+	const FLinearColor& InTint)
+{
+	PathExtraFX = InFX;
+	PathExtraFXScale = FMath::Max(InFXScale, 0.01f);
+	PathExtraFXSideOffset = FMath::Max(InSideOffset, 0.f);
+	bPathExtraOverrideTint = bInOverrideTint;
+	PathExtraTint = InTint;
+}
+
+
+void ACS_TrailGroup::SpawnPathExtraFX()
+{
+	if (bPathExtraSpawned || !PathExtraFX)
+	{
+		return;
+	}
+
+	AActor* SplineActor = TrailSplineVFXActor.Get();
+	if (!SplineActor)
+	{
+		// 样条 Actor 已被寿命定时器收掉，或这条轨迹不是样条模式
+		return;
+	}
+
+	USceneComponent* AttachTarget = SplineActor->GetRootComponent();
+	if (!AttachTarget)
+	{
+		return;
+	}
+
+	bPathExtraSpawned = true;
+
+	// 左右对称：偏移在【相对空间】里做（局部 Y 轴 = Actor 的右方向），
+	// 这样轨迹是斜的也不会错位。偏移为 0 时只生成居中一份。
+	TArray<float, TInlineAllocator<2>> SideOffsets;
+	if (PathExtraFXSideOffset <= KINDA_SMALL_NUMBER)
+	{
+		SideOffsets.Add(0.f);
+	}
+	else
+	{
+		SideOffsets.Add(-PathExtraFXSideOffset);
+		SideOffsets.Add(PathExtraFXSideOffset);
+	}
+
+	for (const float SideOffset : SideOffsets)
+	{
+		// 必须挂到承载样条的那个 Actor 上：样条数据接口取的是
+		// "所属 Actor 的第一个 USplineComponent"，换 Actor 生成会跑到世界原点。
+		UNiagaraComponent* Comp = UNiagaraFunctionLibrary::SpawnSystemAttached(
+			PathExtraFX,
+			AttachTarget,
+			NAME_None,
+			FVector(0.f, SideOffset, 0.f),
+			FRotator::ZeroRotator,
+			EAttachLocation::KeepRelativeOffset,
+			/*bAutoDestroy=*/true,
+			/*bAutoActivate=*/true);
+
+		if (!Comp)
+		{
+			continue;
+		}
+
+		Comp->SetWorldScale3D(FVector(PathExtraFXScale));
+
+		if (bPathExtraOverrideTint)
+		{
+			Comp->SetVariableLinearColor(FName("User.Tint"), PathExtraTint);
+		}
+
+		PathExtraFXComps.Add(Comp);
+	}
+
+	UE_LOG(LogTemp, Warning,
+		TEXT("[轨迹触发] 附加路径特效已生成 %d 份（左右偏移=%.1fcm，缩放=%.2f）"),
+		PathExtraFXComps.Num(), PathExtraFXSideOffset, PathExtraFXScale);
+}
+
+
 void ACS_TrailGroup::SwapTrailSplineVisual()
 {
+	// 附加层与"换色 / 换系统"完全独立：先处理，且自带去重守卫。
+	// 这样即使没勾颜色覆盖、也没配触发系统，雷电照样会在路径上叠出这层。
+	SpawnPathExtraFX();
+
 	// 一条轨迹只换一次，重复换会反复建组件、反复清粒子
 	if (bTrailVisualSwapped)
 	{

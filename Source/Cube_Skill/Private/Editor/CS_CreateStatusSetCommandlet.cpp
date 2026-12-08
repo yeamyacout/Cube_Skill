@@ -5,6 +5,7 @@
 
 #include "HAL/FileManager.h"
 #include "Misc/PackageName.h"
+#include "Misc/Parse.h"
 #include "Misc/Paths.h"
 #include "Status/CS_StatusDataAsset.h"
 #include "UObject/Package.h"
@@ -21,7 +22,9 @@ UCS_CreateStatusSetCommandlet::UCS_CreateStatusSetCommandlet()
 
 int32 UCS_CreateStatusSetCommandlet::Main(const FString& Params)
 {
-	(void)Params;
+	// 默认【合并】：只补缺失的默认行，资产里已有的配置一律不动。
+	// 传 -reset 才按代码默认值整表重建（会清掉手配的 MarkFX）。
+	const bool bResetAll = FParse::Param(*Params, TEXT("reset"));
 
 	const FString PackageName = TEXT("/Game/Status/DA_CS_StatusSet");
 	const FString AssetObjectPath = TEXT("/Game/Status/DA_CS_StatusSet.DA_CS_StatusSet");
@@ -49,8 +52,24 @@ int32 UCS_CreateStatusSetCommandlet::Main(const FString& Params)
 		}
 	}
 
-	// 与组件内置默认值共用同一份构建逻辑
-	UCS_StatusSetDataAsset::BuildDefaultContent(Asset->Statuses, Asset->Reactions);
+	// 默认合并，只有显式 -reset 才整表重建
+	if (bResetAll)
+	{
+		UCS_StatusSetDataAsset::BuildDefaultContent(Asset->Statuses, Asset->Reactions);
+		UE_LOG(LogTemp, Display, TEXT("[CS] 重置模式：按代码默认值整表重建，手配的 MarkFX 会被清空"));
+	}
+	else
+	{
+		const int32 PrevStatusCount = Asset->Statuses.Num();
+		const int32 PrevReactionCount = Asset->Reactions.Num();
+
+		UCS_StatusSetDataAsset::MergeDefaultContent(Asset->Statuses, Asset->Reactions);
+
+		UE_LOG(LogTemp, Display,
+			TEXT("[CS] 合并模式：状态 %d→%d（新增 %d），反应 %d→%d（新增 %d）；已有配置保持不动"),
+			PrevStatusCount, Asset->Statuses.Num(), Asset->Statuses.Num() - PrevStatusCount,
+			PrevReactionCount, Asset->Reactions.Num(), Asset->Reactions.Num() - PrevReactionCount);
+	}
 	Package->MarkPackageDirty();
 
 	const FString FileName = FPackageName::LongPackageNameToFilename(

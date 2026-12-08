@@ -29,6 +29,18 @@ static TAutoConsoleVariable<int32> CVarCSElementDebug(
 	TEXT("1 = 显示元素状态调试（敌人头顶状态文字、爆炸范围圈）"),
 	ECVF_Cheat);
 
+/**
+ * 日志详细度：CS.Log.Elements 1
+ *
+ * 默认只记"反应触发"。火方块停在敌人身上时每 50ms 命中一次，
+ * 若每次都打"没有匹配的反应"，一场战斗能刷几千行，所以默认关掉。
+ */
+static TAutoConsoleVariable<int32> CVarCSElementLog(
+	TEXT("CS.Log.Elements"),
+	0,
+	TEXT("元素属性日志：0=只记录反应触发（默认） 1=额外记录命中了但没匹配到反应的元素（排查用）"),
+	ECVF_Cheat);
+
 
 UCS_ElementComponent::UCS_ElementComponent()
 {
@@ -201,6 +213,15 @@ void UCS_ElementComponent::ReceiveHit(const FCSElementHitContext& Context)
 	if (Matched)
 	{
 		ExecuteReaction(*Matched, Context);
+	}
+	else if (CVarCSElementLog.GetValueOnGameThread() > 0)
+	{
+		// 没有匹配上也要留痕：否则"反应没触发"只能靠猜。
+		// 正常情况=敌人身上没有对应的另一个元素（比如只打了自然，身上没火）。
+		// 因为命中频率高（方块停留时每 50ms 一次），默认不打，排查时开 CS.Log.Elements 1。
+		UE_LOG(LogCSElement, Log, TEXT("[属性] %s 命中 %s，身上状态=[%s]，没有匹配的反应"),
+			*GetNameSafe(GetOwner()), *Context.ElementTag.ToString(),
+			*GetStatusTags().ToString());
 	}
 }
 
@@ -563,6 +584,21 @@ void UCS_ElementComponent::ExecuteReaction(const FCSReactionRule& Rule,
 		}
 
 		ExecuteExplosion(Rule, Context);
+
+		// 表现：条件在 Reaction 表，样子在 Status 表——
+		// 取 ResultStatusTag 指向的那条「爆炸表现」状态行上的 MarkFX，播一次。
+		// 连锁不用特殊处理：每个被引爆的敌人各自走一次反应、各自播自己的爆点。
+		if (const FCSStatusDef* ExplosionDef = FindStatusDef(Rule.ResultStatusTag))
+		{
+			SpawnExplosionFX(*ExplosionDef);
+		}
+		else
+		{
+			// 反应触发了却没有爆炸表现，最常见就是这两个配置漏了
+			UE_LOG(LogCSElement, Warning,
+				TEXT("[爆炸特效] %s 的爆炸反应没有可用的表现：ResultStatusTag=%s 在状态表里找不到对应行"),
+				*GetNameSafe(GetOwner()), *Rule.ResultStatusTag.ToString());
+		}
 	}
 	else
 	{
@@ -751,4 +787,49 @@ void UCS_ElementComponent::DestroyMarkFX(FCSActiveStatus& Status)
 		Comp->DestroyComponent();
 	}
 	Status.FXComp = nullptr;
+}
+
+
+void UCS_ElementComponent::SpawnExplosionFX(const FCSStatusDef& Def)
+{
+	UNiagaraSystem* FX = Def.MarkFX;
+	if (!FX)
+	{
+		UE_LOG(LogCSElement, Warning,
+			TEXT("[爆炸特效] 状态 %s 没有配 MarkFX，爆炸不会播放任何特效"),
+			*Def.StatusTag.ToString());
+		return;
+	}
+
+	AActor* Owner = GetOwner();
+	if (!Owner || !GetWorld())
+	{
+		return;
+	}
+
+	// 和挂载型 MarkFX 同一个坑：依赖样条数据接口的系统按"世界位置"生成时取不到样条，
+	// 粒子会全部堆在世界原点。直接跳过并告警，避免世界里莫名冒特效。
+	if (CS_TrailFXUtility::IsSplineDependent(FX))
+	{
+		UE_LOG(LogCSElement, Warning,
+			TEXT("[爆炸特效] %s 的 MarkFX(%s) 依赖样条数据接口，无法按世界位置播放，已跳过。"),
+			*Def.StatusTag.ToString(), *GetNameSafe(FX));
+		return;
+	}
+
+	// 一次性表现：AutoRelease + bAutoDestroy，播完由组件池回收，不留在场景里。
+	// 特效本身也要是一次性发射器（Burst + Emitter State = Once），否则会一直循环。
+	UE_LOG(LogCSElement, Log, TEXT("[爆炸特效] 在 %s 播放 %s（缩放 %.2f）"),
+		*Owner->GetActorLocation().ToCompactString(), *GetNameSafe(FX),
+		Def.MarkFXScale);
+
+	UNiagaraFunctionLibrary::SpawnSystemAtLocation(
+		this,
+		FX,
+		Owner->GetActorLocation(),
+		FRotator::ZeroRotator,
+		FVector(FMath::Max(0.01f, Def.MarkFXScale)),
+		/*bAutoDestroy=*/true,
+		/*bAutoActivate=*/true,
+		ENCPoolMethod::AutoRelease);
 }

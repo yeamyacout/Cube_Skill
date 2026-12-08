@@ -167,6 +167,44 @@ protected:
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail", meta = (ClampMin = "0.01"))
 	float PathTriggeredFXScale = 1.f;
 
+	// ---------- 被雷电触发后【叠加】的附加特效 ----------
+
+	/**
+	 * 雷触发整条轨迹时，额外叠在路径上的特效
+	 *
+	 * 与"改颜色 / 换系统"是并存的另一层：原来的自然路径照常保留，
+	 * 只有被雷电碰过的轨迹才会多出这一套，没被碰过的路径保持原样。
+	 * 要求：它必须依赖样条数据接口（NS_Spline_* 那类）才会沿整条路径生成；
+	 * 不依赖样条的系统请留给逐点生成或改用 PathTriggeredFX。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail")
+	TObjectPtr<UNiagaraSystem> PathExtraFX;
+
+	/** 附加特效的组件缩放 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (EditCondition = "PathExtraFX", ClampMin = "0.01"))
+	float PathExtraFXScale = 1.f;
+
+	/**
+	 * 附加特效的左右偏移（cm）
+	 *
+	 * 0  = 沿路径居中生成一份；
+	 * >0 = 路径左右两侧各生成一份（±偏移），两边同时存在。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (EditCondition = "PathExtraFX", ClampMin = "0.0", Units = "cm"))
+	float PathExtraFXSideOffset = 0.f;
+
+	/** 是否给附加特效覆盖 User.Tint（资产里必须有这个颜色参数，否则静默不生效） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (EditCondition = "PathExtraFX"))
+	bool bOverridePathExtraTint = false;
+
+	/** 附加特效的颜色（对应 Niagara 的 User.Tint） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|NatureCube|Trail",
+		meta = (EditCondition = "bOverridePathExtraTint"))
+	FLinearColor PathExtraTint = FLinearColor::White;
+
 	/**
 	 * 是否覆盖样条特效的外观参数
 	 *

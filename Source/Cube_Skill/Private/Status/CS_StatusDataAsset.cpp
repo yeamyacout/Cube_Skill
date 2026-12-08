@@ -67,11 +67,23 @@ void UCS_StatusSetDataAsset::BuildDefaultContent(TArray<FCSStatusDef>& OutStatus
 	Conduct.Duration = 2.f;
 	OutStatuses.Add(Conduct);
 
+	// 爆炸表现：不是会被挂上的状态（bAttachable=false + Kind=ExplosionFX），
+	// 只在状态表里占一行「爆炸长什么样」，给反应规则当 ResultStatusTag 用。
+	// MarkFX 和其它状态一样留给资产配，代码不写死任何特效。
+	FCSStatusDef ExplosionDef;
+	ExplosionDef.StatusTag = CSElementTags::Explosion();
+	ExplosionDef.Kind = ECS_StatusKind::ExplosionFX;
+	ExplosionDef.bAttachable = false;
+	ExplosionDef.Duration = 0.f;
+	OutStatuses.Add(ExplosionDef);
+
 	// 雷 + 火 = 爆炸：消耗火，对范围内敌人结算一次雷伤
+	// 条件只写在这里；表现取自 ResultStatusTag 指向的那条「爆炸表现」状态的 MarkFX。
 	FCSReactionRule Explosion;
 	Explosion.IncomingTag = CSElementTags::Lightning();
 	Explosion.RequiredTag = CSElementTags::Fire();
 	Explosion.Kind = ECS_ReactionKind::Explosion;
+	Explosion.ResultStatusTag = CSElementTags::Explosion();
 	Explosion.bConsumeIncoming = false;
 	Explosion.bConsumeRequired = true;
 	Explosion.Radius = 400.f;
@@ -110,4 +122,55 @@ void UCS_StatusSetDataAsset::BuildDefaultContent(TArray<FCSStatusDef>& OutStatus
 	// 以前这里写死了 Poison→Teal / Slow→Blue / Nature→Orange，
 	// 结果是"数据资产里没配也会突然冒出特效"，策划改了资产也以为没生效。
 	// 现在规则是唯一来源：资产里配了就播，没配就不播。
+}
+
+
+void UCS_StatusSetDataAsset::MergeDefaultContent(TArray<FCSStatusDef>& InOutStatuses,
+	TArray<FCSReactionRule>& InOutReactions)
+{
+	TArray<FCSStatusDef> DefaultStatuses;
+	TArray<FCSReactionRule> DefaultReactions;
+	BuildDefaultContent(DefaultStatuses, DefaultReactions);
+
+	// 状态：按 StatusTag 精确匹配。
+	// 已存在的行【原样保留】——策划手填的 MarkFX / 时长 / 伤害一律不覆盖，
+	// 否则重跑一次命令let 就会把资产里的配置清回去（踩过一次）。
+	for (const FCSStatusDef& Default : DefaultStatuses)
+	{
+		const bool bExists = InOutStatuses.ContainsByPredicate(
+			[&Default](const FCSStatusDef& Existing)
+			{
+				return Existing.StatusTag.MatchesTagExact(Default.StatusTag);
+			});
+
+		if (!bExists)
+		{
+			InOutStatuses.Add(Default);
+		}
+	}
+
+	// 反应：按 (IncomingTag, RequiredTag) 匹配，不比较 Kind——
+	// 策划把执行方式改过也应该保留。
+	for (const FCSReactionRule& Default : DefaultReactions)
+	{
+		FCSReactionRule* Existing = InOutReactions.FindByPredicate(
+			[&Default](const FCSReactionRule& Rule)
+			{
+				return Rule.IncomingTag.MatchesTagExact(Default.IncomingTag)
+					&& Rule.RequiredTag.MatchesTagExact(Default.RequiredTag);
+			});
+
+		if (!Existing)
+		{
+			InOutReactions.Add(Default);
+			continue;
+		}
+
+		// 只补空的结果标签：这是"反应能触发、但查不到表现"最常见的原因。
+		// 已有非空值以资产为准，不覆盖。
+		if (!Existing->ResultStatusTag.IsValid())
+		{
+			Existing->ResultStatusTag = Default.ResultStatusTag;
+		}
+	}
 }

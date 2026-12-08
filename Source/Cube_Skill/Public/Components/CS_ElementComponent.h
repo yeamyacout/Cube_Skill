@@ -147,6 +147,9 @@ protected:
 	void SpawnMarkFX(FCSActiveStatus& Status, const FCSStatusDef& Def);
 	void DestroyMarkFX(FCSActiveStatus& Status);
 
+	/** 爆炸表现：取"爆炸"状态行上的 MarkFX，在爆炸中心播一次；没配则不播 */
+	void SpawnExplosionFX(const FCSStatusDef& Def);
+
 	ACS_EnemyCharacter* GetOwnerEnemy() const;
 	void EnsureDefaultStatuses();
 
