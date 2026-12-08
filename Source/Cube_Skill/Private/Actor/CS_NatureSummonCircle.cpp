@@ -425,13 +425,54 @@ void ACS_NatureSummonCircle::SnapMinionToGround(APawn* Minion)
 
 	// 必须忽略小怪自己：否则射线打在自己胶囊顶，再补半高就是悬空。
 	FVector Ground = FeetGuess;
-	if (!TryResolveGround(Ground, Minion))
+	const FVector BeforeSnap = Minion->GetActorLocation();
+	const bool bGroundHit = TryResolveGround(Ground, Minion);
+	if (!bGroundHit)
 	{
 		Ground = GetActorLocation();
 	}
 
 	const FVector StandLoc = Ground + FVector(0.f, 0.f, HalfHeight);
 	Minion->SetActorLocation(StandLoc, false, nullptr, ETeleportType::TeleportPhysics);
+
+	// 诊断：胶囊尺寸 + 地面类型，用来判断"落点算对了但还会掉下去"是哪一环出的问题。
+	FString CapInfo = TEXT("非 Character");
+	UCharacterMovementComponent* MoveComp = nullptr;
+	if (const ACharacter* AsChar = Cast<ACharacter>(Minion))
+	{
+		if (const UCapsuleComponent* Cap = AsChar->GetCapsuleComponent())
+		{
+			CapInfo = FString::Printf(TEXT("半径=%.1f 半高=%.1f 缩放=%s 碰撞=%d"),
+				Cap->GetScaledCapsuleRadius(), Cap->GetScaledCapsuleHalfHeight(),
+				*Cap->GetComponentScale().ToCompactString(),
+				static_cast<int32>(Cap->GetCollisionEnabled()));
+		}
+		MoveComp = AsChar->GetCharacterMovement();
+	}
+
+	// 落点脚下再打一发细射线，确认"脚下确实有地面"而不是只有视觉模型
+	FHitResult FootHit;
+	FCollisionQueryParams FootParams(SCENE_QUERY_STAT(CS_SporeFootCheck), false, this);
+	FootParams.AddIgnoredActor(Minion);
+	const bool bFootGround = GetWorld() &&
+		GetWorld()->LineTraceSingleByChannel(FootHit,
+			StandLoc + FVector(0.f, 0.f, 10.f),
+			StandLoc - FVector(0.f, 0.f, HalfHeight * 2.f),
+			ECC_WorldStatic, FootParams);
+
+	UE_LOG(LogTemp, Warning,
+		TEXT("[孢子召唤] 贴地诊断：贴地前=%s 地面=%s 落点=%s 半高=%.1f")
+		TEXT(" | 胶囊：%s")
+		TEXT(" | 脚下有地面=%d（命中物=%s，材质=%s）")
+		TEXT(" | 移动模式=%d 重力=%.2f"),
+		*BeforeSnap.ToCompactString(), *Ground.ToCompactString(),
+		*StandLoc.ToCompactString(), HalfHeight,
+		*CapInfo,
+		bFootGround ? 1 : 0,
+		*GetNameSafe(FootHit.GetActor()),
+		FootHit.Component.IsValid() ? *FootHit.Component->GetName() : TEXT("无"),
+		MoveComp ? static_cast<int32>(MoveComp->MovementMode) : -1,
+		MoveComp ? MoveComp->GravityScale : -1.f);
 }
 
 void ACS_NatureSummonCircle::ApplyRisingInvulnerability(bool bEnable)
@@ -502,14 +543,16 @@ void ACS_NatureSummonCircle::ApplyRisingInvulnerability(bool bEnable)
 			if (UCapsuleComponent* Capsule = AsChar->GetCapsuleComponent())
 			{
 				// 还原生成时存下的蓝图 profile；不能现读，现读已被 NoCollision 改写成 Custom。
-				if (SavedCollisionProfileName != NAME_None)
+				if (SavedCollisionProfileName != NAME_None && SavedCollisionProfileName != TEXT("Custom"))
 				{
 					Capsule->SetCollisionProfileName(SavedCollisionProfileName);
 				}
-				else
-				{
-					Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
-				}
+
+				// 关键：SetCollisionProfileName("Custom") 只是换个名字，不会打开碰撞。
+				// 升起期间我们调用过 SetCollisionEnabled(NoCollision)，它把 profile 改成了 Custom，
+				// 所以光还原 profile 名是无效的——这里必须显式把碰撞重新打开，
+				// 否则小怪脚下没有任何支撑，一开重力就直接掉进地里。
+				Capsule->SetCollisionEnabled(ECollisionEnabled::QueryAndPhysics);
 			}
 			if (UCharacterMovementComponent* Move = AsChar->GetCharacterMovement())
 			{
@@ -531,6 +574,40 @@ void ACS_NatureSummonCircle::ApplyRisingInvulnerability(bool bEnable)
 			{
 				Brain->RestartLogic();
 			}
+		}
+
+		// 诊断：恢复之后的状态，以及下一帧是否会掉下去
+		if (AsChar)
+		{
+			const UCapsuleComponent* Cap = AsChar->GetCapsuleComponent();
+			const UCharacterMovementComponent* Move = AsChar->GetCharacterMovement();
+			const FVector Loc = Minion->GetActorLocation();
+			const float Half = Cap ? Cap->GetScaledCapsuleHalfHeight() : 0.f;
+			const FVector FeetLoc = Loc - FVector(0.f, 0.f, Half);
+
+			FHitResult PostHit;
+			FCollisionQueryParams PostParams(SCENE_QUERY_STAT(CS_SporePost), false, this);
+			PostParams.AddIgnoredActor(Minion);
+			const bool bPostGround = GetWorld() &&
+				GetWorld()->LineTraceSingleByChannel(PostHit,
+					FeetLoc + FVector(0.f, 0.f, 5.f),
+					FeetLoc - FVector(0.f, 0.f, 100.f),
+					ECC_WorldStatic, PostParams);
+
+			UE_LOG(LogTemp, Warning,
+				TEXT("[孢子召唤] 恢复后：位置=%s 脚底=%s 半高=%.1f")
+				TEXT(" | 胶囊碰撞=%d 半径=%.1f profile=%s")
+				TEXT(" | 移动模式=%d 重力=%.2f 速度=%s")
+				TEXT(" | 脚底到地面距离=%.1f 命中=%s"),
+				*Loc.ToCompactString(), *FeetLoc.ToCompactString(), Half,
+				Cap ? static_cast<int32>(Cap->GetCollisionEnabled()) : -1,
+				Cap ? Cap->GetScaledCapsuleRadius() : -1.f,
+				Cap ? *Cap->GetCollisionProfileName().ToString() : TEXT("无"),
+				Move ? static_cast<int32>(Move->MovementMode) : -1,
+				Move ? Move->GravityScale : -1.f,
+				Move ? *Move->Velocity.ToCompactString() : TEXT("无"),
+				bPostGround ? (FeetLoc.Z - PostHit.ImpactPoint.Z) : -9999.f,
+				*GetNameSafe(PostHit.GetActor()));
 		}
 
 		bRisingStateSaved = false;

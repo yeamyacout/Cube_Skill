@@ -28,6 +28,7 @@
 #include "UI/CS_PauseMenuWidget.h"
 #include "UI/CS_HelpWidget.h"
 #include "UI/CS_VictoryWidget.h"
+#include "UI/CS_AbilityTipWidget.h"
 #include "Player/CS_GameInstance.h"
 #include "Kismet/GameplayStatics.h"
 #include "Framework/Application/SlateApplication.h"
@@ -136,6 +137,14 @@ void ACS_PlayerController::SetupInputComponent()
 	if (UInputComponent* RawInput = InputComponent)
 	{
 		RawInput->BindKey(EKeys::K, IE_Pressed, this, &ACS_PlayerController::DebugKillPlayer);
+
+		// Tab 关闭能力说明。
+		//
+		// 为什么绑在控制器而不是控件上：
+		//   控件要收键盘事件必须抢焦点，而抢焦点会让玩家的 WASD / 鼠标视角失效
+		//   （说明界面本来就设计成"不暂停、边看边动"）。
+		//   绑在控制器上则不依赖焦点，也不影响角色移动。
+		RawInput->BindKey(EKeys::Tab, IE_Pressed, this, &ACS_PlayerController::HandleAbilityTipCloseKey);
 	}
 
 	// ---------- 方块翻转 ----------
@@ -921,12 +930,24 @@ void ACS_PlayerController::BeginPlay()
 
 	// 血量 UI：只创建一次并挂到视口。
 	// 控件自己负责订阅 HealthComponent 刷新数值，这里不管数值。
-	if (HealthWidgetClass && !HealthWidget)
+	if (!HealthWidgetClass)
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[HUD] 没有配置 HealthWidgetClass，血量条不会显示。"
+				 "请在 BP_PlayerController 的 CS|HUD 里指定 Widget_BP"));
+	}
+	else if (!HealthWidget)
 	{
 		HealthWidget = CreateWidget<UUserWidget>(this, HealthWidgetClass);
 		if (HealthWidget)
 		{
 			HealthWidget->AddToViewport();
+			UE_LOG(LogTemp, Log, TEXT("[HUD] 血量 UI 已创建：%s"), *GetNameSafe(HealthWidget));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[HUD] 血量 UI 创建失败，类=%s"),
+				*GetNameSafe(HealthWidgetClass.Get()));
 		}
 	}
 }
@@ -1405,6 +1426,78 @@ bool ACS_PlayerController::IsVictoryUIOpen() const
 {
 	return IsValid(VictoryWidget) && VictoryWidget->IsInViewport();
 }
+
+
+bool ACS_PlayerController::ShowAbilityTip(UCS_CubeAbilityDataAsset* InAbility)
+{
+	// 只在本地控制端弹：纯客户端表现
+	if (!IsLocalController() || !IsValid(InAbility))
+	{
+		return false;
+	}
+
+	if (!AbilityTipWidgetClass)
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[能力说明] 没有配置 AbilityTipWidgetClass，拾取能力时不会弹说明。"
+				 "请在 BP_PlayerController 的 CS|AbilityTip 里指定 WBP_AbilityTip"));
+		return false;
+	}
+
+	// 已经有旧的先收掉：连续捡两个能力时不应该叠两层界面
+	HideAbilityTip();
+
+	AbilityTipWidget = CreateWidget<UCS_AbilityTipWidget>(this, AbilityTipWidgetClass);
+	if (!IsValid(AbilityTipWidget))
+	{
+		UE_LOG(LogTemp, Error, TEXT("[能力说明] 界面创建失败，检查 AbilityTipWidgetClass"));
+		return false;
+	}
+
+	// 必须在 AddToViewport 之前塞数据：NativeConstruct 时就要读到能力
+	AbilityTipWidget->SetAbility(InAbility);
+
+	// 不抢焦点、不暂停：玩家可以边看边动。
+	// 关闭靠控制器上的 Tab 键绑定（HandleAbilityTipCloseKey），不依赖控件焦点——
+	// 控件抢焦点会让 WASD 和鼠标视角失效，和"不暂停"的初衷冲突。
+	AbilityTipWidget->SetIsFocusable(false);
+	AbilityTipWidget->AddToViewport(90);
+
+	UE_LOG(LogTemp, Log, TEXT("[能力说明] 已弹出：%s"), *GetNameSafe(InAbility));
+	return true;
+}
+
+
+void ACS_PlayerController::HideAbilityTip()
+{
+	if (IsValid(AbilityTipWidget))
+	{
+		AbilityTipWidget->RemoveFromParent();
+	}
+
+	AbilityTipWidget = nullptr;
+}
+
+
+bool ACS_PlayerController::IsAbilityTipOpen() const
+{
+	return IsValid(AbilityTipWidget) && AbilityTipWidget->IsInViewport();
+}
+
+
+void ACS_PlayerController::HandleAbilityTipCloseKey()
+{
+	// 没开的时候按 Tab 不该有任何副作用
+	if (!IsAbilityTipOpen())
+	{
+		return;
+	}
+
+	HideAbilityTip();
+
+	UE_LOG(LogTemp, Log, TEXT("[能力说明] 按 Tab 关闭"));
+}
+
 
 bool ACS_PlayerController::ShowVictoryUI(const FText& InMessage)
 {
