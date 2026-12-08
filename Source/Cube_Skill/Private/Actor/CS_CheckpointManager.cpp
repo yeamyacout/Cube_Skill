@@ -1306,6 +1306,14 @@ void ACS_CheckpointManager::ResetEnemies()
 
 		if (IsValid(NewEnemy))
 		{
+			// 运行时 Spawn 的 Pawn 不会自动获得 AIController，
+			// 没有控制器就没有行为树，表现是"重建出来的小怪站着不动"。
+			// 关卡里手摆的敌人能被自动接管，因为那是关卡序列化的初始 Actor。
+			if (!NewEnemy->GetController())
+			{
+				NewEnemy->SpawnDefaultController();
+			}
+
 			SpawnedCount++;
 		}
 		else
