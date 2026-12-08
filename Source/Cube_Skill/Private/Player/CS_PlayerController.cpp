@@ -921,12 +921,24 @@ void ACS_PlayerController::BeginPlay()
 
 	// 血量 UI：只创建一次并挂到视口。
 	// 控件自己负责订阅 HealthComponent 刷新数值，这里不管数值。
-	if (HealthWidgetClass && !HealthWidget)
+	if (!HealthWidgetClass)
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[HUD] 没有配置 HealthWidgetClass，血量条不会显示。"
+				 "请在 BP_PlayerController 的 CS|HUD 里指定 Widget_BP"));
+	}
+	else if (!HealthWidget)
 	{
 		HealthWidget = CreateWidget<UUserWidget>(this, HealthWidgetClass);
 		if (HealthWidget)
 		{
 			HealthWidget->AddToViewport();
+			UE_LOG(LogTemp, Log, TEXT("[HUD] 血量 UI 已创建：%s"), *GetNameSafe(HealthWidget));
+		}
+		else
+		{
+			UE_LOG(LogTemp, Warning, TEXT("[HUD] 血量 UI 创建失败，类=%s"),
+				*GetNameSafe(HealthWidgetClass.Get()));
 		}
 	}
 }
