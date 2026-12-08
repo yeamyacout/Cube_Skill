@@ -918,6 +918,17 @@ void ACS_PlayerController::BeginPlay()
 			GetWorldTimerManager().SetTimerForNextTick(this, &ACS_PlayerController::OpenPendingHelpUI);
 		}
 	}
+
+	// 血量 UI：只创建一次并挂到视口。
+	// 控件自己负责订阅 HealthComponent 刷新数值，这里不管数值。
+	if (HealthWidgetClass && !HealthWidget)
+	{
+		HealthWidget = CreateWidget<UUserWidget>(this, HealthWidgetClass);
+		if (HealthWidget)
+		{
+			HealthWidget->AddToViewport();
+		}
+	}
 }
 
 void ACS_PlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
