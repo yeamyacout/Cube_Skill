@@ -308,14 +308,36 @@ bool ACS_MusicController::AreBossesOfCheckpointAllDead(ACS_BossCheckpoint* Check
 		return true;
 	}
 
+	// 先看存档点自己配的刷怪盒。
+	// Boss 由刷怪盒动态生成时，BossesToActivate 是拖不进去的，
+	// 只查那个列表会永远返回"还没打完"，战斗音乐就再也停不下来。
+	const TArray<TObjectPtr<ACS_EnemyTriggerBox>>& Boxes = Checkpoint->GetBossSpawnBoxes();
+	if (Boxes.Num() > 0)
+	{
+		for (const TObjectPtr<ACS_EnemyTriggerBox>& Box : Boxes)
+		{
+			// 盒子还没触发（Boss 没刷出来）或敌人还活着 → 没打完
+			if (!IsValid(Box) || !Box->HasTriggered() || !Box->IsEnemyDefeated())
+			{
+				return false;
+			}
+		}
+		return true;
+	}
+
 	// 看这个存档点配置的 Boss 是否全部留下了击杀记录。
 	// 用类而不是实例：玩家死亡后 Boss 会被销毁重建，实例换了但类不变。
 	const TArray<TObjectPtr<ACS_EnemyCharacter>>& BossList = Checkpoint->GetBossesToActivate();
 
 	if (BossList.Num() == 0)
 	{
-		// 没配 Boss 的存档点：不算"打完"，避免战斗音乐立刻结束
-		return false;
+		// 既没配刷怪盒也没配 Boss：真的没法判断，
+		// 返回 true 让音乐正常结束，总比永远响着好。
+		UE_LOG(LogTemp, Warning,
+			TEXT("[音乐控制] 存档点 %s 既没有 BossSpawnBoxes 也没有 BossesToActivate，"
+				 "无法判断战斗是否结束，按已结束处理"),
+			*Checkpoint->GetName());
+		return true;
 	}
 
 	for (const TObjectPtr<ACS_EnemyCharacter>& Boss : BossList)

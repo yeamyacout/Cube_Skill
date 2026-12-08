@@ -43,7 +43,7 @@ UCS_GameInstance::UCS_GameInstance()
 	LevelDisplayNames.Add(TEXT("L_DwarvenThrone1"), NSLOCTEXT("CSLevel", "L_DwarvenThrone1", "雷霆王座"));
 	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "猩红炼狱"));
 	LevelDisplayNames.Add(TEXT("L_MainMenu"), NSLOCTEXT("CSLevel", "L_MainMenu", "主菜单"));
-	LevelDisplayNames.Add(TEXT("TestMap"), NSLOCTEXT("CSLevel", "TestMap", "测试关卡"));
+	LevelDisplayNames.Add(TEXT("TestMap"), NSLOCTEXT("CSLevel", "TestMap", "最终试炼"));
 }
 
 

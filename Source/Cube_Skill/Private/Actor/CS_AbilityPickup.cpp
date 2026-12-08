@@ -3,6 +3,7 @@
 #include "Actor/CS_AbilityPickup.h"
 
 #include "Ability/CS_CubeAbilityDataAsset.h"
+#include "Player/CS_PlayerController.h"
 #include "Characters/CS_PlayerCharacter.h"
 #include "Components/BoxComponent.h"
 #include "Components/CS_AbilityCollectionComponent.h"
@@ -191,9 +192,17 @@ bool ACS_AbilityPickup::TryPickup(ACS_PlayerCharacter* Player)
 		*GetNameSafe(AbilityToGrant), SlotNumber,
 		bNewlyUnlocked ? TEXT("新解锁") : TEXT("已拥有，仅刷新"));
 
+	// 弹出用法说明：拿到新能力后立刻告诉玩家怎么用。
+	// 不做成"只弹一次"——不同能力内容不同，重复捡同一个也值得再看一眼。
+	if (ACS_PlayerController* PC = Cast<ACS_PlayerController>(Player->GetController()))
+	{
+		PC->ShowAbilityTip(AbilityToGrant);
+	}
+
 	Destroy();
 	return true;
 }
+
 
 UCS_CubeAbilityDataAsset* ACS_AbilityPickup::ResolveAbility(UObject* GrantTarget) const
 {

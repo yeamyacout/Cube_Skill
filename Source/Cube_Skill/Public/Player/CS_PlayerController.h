@@ -20,6 +20,8 @@ class ACS_EnemyCharacter;
 class UCS_PauseMenuWidget;
 class UCS_HelpWidget;
 class UCS_VictoryWidget;
+class UCS_AbilityTipWidget;
+class UCS_CubeAbilityDataAsset;
 class UUserWidget;
 /**
  * 
@@ -412,6 +414,26 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Victory")
 	bool IsVictoryUIOpen() const;
 
+	/**
+	 * 弹出能力说明界面（拾取能力时调）
+	 *
+	 * 不暂停游戏：拾取是战斗中的常见事件，暂停会打断节奏。
+	 * 已经有旧的说明界面时会先关掉再弹新的，避免叠在一起。
+	 *
+	 * @param InAbility 要展示的能力；为空则什么都不做
+	 * @return 是否成功弹出
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|AbilityTip")
+	bool ShowAbilityTip(UCS_CubeAbilityDataAsset* InAbility);
+
+	/** 关掉能力说明界面 */
+	UFUNCTION(BlueprintCallable, Category = "CS|AbilityTip")
+	void HideAbilityTip();
+
+	/** 能力说明界面是否正开着 */
+	UFUNCTION(BlueprintPure, Category = "CS|AbilityTip")
+	bool IsAbilityTipOpen() const;
+
 protected:
 	/** 暂停界面控件类（填 WBP_PauseMenu 生成的类） */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
@@ -477,9 +499,29 @@ protected:
 	UPROPERTY()
 	TObjectPtr<UCS_VictoryWidget> VictoryWidget;
 
+	/**
+	 * 能力说明界面控件类（填 WBP_AbilityTip 生成的类）
+	 *
+	 * 留空则不弹说明界面。
+	 */
+	UPROPERTY(EditDefaultsOnly, Category = "CS|AbilityTip")
+	TSubclassOf<UCS_AbilityTipWidget> AbilityTipWidgetClass;
+
+	/** 能力说明界面实例（持有引用，防止被 GC） */
+	UPROPERTY()
+	TObjectPtr<UCS_AbilityTipWidget> AbilityTipWidget;
+
 private:
 	/** ESC 回调（Enhanced Input 与原生键绑定共用同一个签名） */
 	void HandlePauseAction();
+
+	/**
+	 * Tab 键回调：关掉能力说明界面
+	 *
+	 * 绑在控制器上而不是控件上，避免抢焦点导致角色无法移动。
+	 * 说明界面没开时什么都不做。
+	 */
+	void HandleAbilityTipCloseKey();
 
 	/** 应用内激活状态变化：切出游戏时自动暂停 */
 	void HandleAppActivationChanged(const bool bIsActive);

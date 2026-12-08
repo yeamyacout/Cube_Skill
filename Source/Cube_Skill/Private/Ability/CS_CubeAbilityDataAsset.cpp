@@ -46,11 +46,13 @@ UCS_CubeAbilityDataAsset* UCS_CubeAbilityDataAsset::CreateDefaultAbility(UObject
 		FLinearColor(0.15f, 0.9f, 0.2f)
 	};
 
+	// 三种能力的显示名：用神话名字而不是元素名，
+	// 目的是让"获得力量"这件事有叙事重量，而不只是换个颜色。
 	static const TCHAR* const DefaultNames[3] =
 	{
-		TEXT("火焰"),
-		TEXT("雷电"),
-		TEXT("自然")
+		TEXT("赫菲斯托斯的残焰"),
+		TEXT("宙斯的裁决之雷"),
+		TEXT("得墨忒耳的沉默")
 	};
 
 	UCS_CubeAbilityDataAsset* Ability = NewObject<UCS_CubeAbilityDataAsset>(
