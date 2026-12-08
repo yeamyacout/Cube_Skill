@@ -78,6 +78,24 @@ protected:
 	FName StartLevelName = TEXT("L_CursedPlateau3");
 
 	/**
+	 * 点「最终试炼」按钮要加载的关卡
+	 *
+	 * 独立于 StartLevelName：主菜单上并排两个入口，
+	 * 一个走正常流程、一个直接进试炼关。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|MainMenu")
+	FName TrialLevelName = TEXT("TestMap");
+
+	/**
+	 * 进入最终试炼（给蓝图按钮的点击事件直接调用）
+	 *
+	 * 和「开始游戏」一样走带加载界面的 TravelToLevel，但不弹帮助界面
+	 * （试炼关是直接开打的场景，弹帮助反而打断节奏）。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|MainMenu")
+	void StartTrialLevel();
+
+	/**
 	 * 点「开始游戏」进关后是否自动弹出帮助界面
 	 *
 	 * 只在从主菜单开局时弹一次，换关卡 / 死亡复活都不会再弹，

@@ -186,8 +186,35 @@ void UCS_MainMenuWidget::HandleStartClicked()
 	UGameplayStatics::OpenLevel(this, StartLevelName);
 }
 
-void UCS_MainMenuWidget::HandleQuitClicked()
+void UCS_MainMenuWidget::StartTrialLevel()
 {
+	if (TrialLevelName.IsNone())
+	{
+		UE_LOG(LogCSMainMenu, Error, TEXT("TrialLevelName 未设置，无法进入试炼"));
+		return;
+	}
+
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		// 和开始游戏一致的清进度逻辑：试炼关是独立挑战，
+		// 不应带着上一局的存档和击杀记录进去。
+		GI->ClearPlayerState();
+		GI->ClearLevelEnemyInitStates();
+		GI->ClearKilledEnemies();
+		GI->ClearCheckpoint();
+
+		UE_LOG(LogCSMainMenu, Log, TEXT("进入最终试炼 -> %s"), *TrialLevelName.ToString());
+
+		GI->TravelToLevel(TrialLevelName.ToString());
+		return;
+	}
+
+	UE_LOG(LogCSMainMenu, Warning, TEXT("GameInstance 不是 CS_GameInstance，直接切关（无加载界面）"));
+	UGameplayStatics::OpenLevel(this, TrialLevelName);
+}
+
+
+void UCS_MainMenuWidget::HandleQuitClicked(){
 	// PIE 下引擎会拒绝退出编辑器并打日志，这是故意保护，打包后才真正生效
 	UKismetSystemLibrary::QuitGame(this, GetOwningPlayer(), EQuitPreference::Quit, /*bIgnorePlatformRestrictions=*/false);
 }

@@ -213,6 +213,13 @@ void ACS_PlayerCharacter::BeginPlay()
 		// 新档（GameInstance 里没有快照）时它会返回 false，保持三格全锁。
 		Collection->RestoreAbilityStateFromGameInstance();
 
+		// 最终试炼关：直接给满三个能力。
+		// 试炼是纯挑战关卡，不该逼玩家先在前面的关卡里刷能力。
+		if (bUnlockAllAbilitiesOnStart)
+		{
+			UnlockAllAbilities(Collection);
+		}
+
 		Collection->OnSelectionChanged.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilitySelectionChanged);
 		Collection->OnAbilityGranted.AddDynamic(this, &ACS_PlayerCharacter::HandleAbilityGranted);
 
@@ -612,6 +619,28 @@ void ACS_PlayerCharacter::ResolveAbilityVisualPivot()
 	AbilityVisualCurrentYaw = 0.f;
 
 	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 属性 UI 枢轴：%s"), *AbilityVisualPivot->GetName());
+}
+
+
+void ACS_PlayerCharacter::UnlockAllAbilities(UCS_AbilityCollectionComponent* Collection)
+{
+	if (!IsValid(Collection))
+	{
+		return;
+	}
+
+	// 三个能力都按内置默认定义生成（火 / 雷 / 自然），
+	// 用组件的 Outer 持有，避免临时对象被 GC。
+	for (int32 Number = 1; Number <= 3; ++Number)
+	{
+		UCS_CubeAbilityDataAsset* Ability = UCS_CubeAbilityDataAsset::CreateDefaultAbility(Collection, Number);
+		if (IsValid(Ability))
+		{
+			Collection->GrantAbilityByNumber(Number, Ability);
+		}
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerCharacter] 试炼关开局：已解锁全部能力"));
 }
 
 

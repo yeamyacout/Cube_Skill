@@ -148,6 +148,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Ability|UI")
 	void ApplyAbilityVisualSlot(int32 SlotIndex, bool bInstant = false);
 
+	// ---------- 试炼关开局给满能力 ----------
+
+	/**
+	 * 进关卡时是否直接解锁全部三个能力
+	 *
+	 * 最终试炼关专用：那里是纯挑战场景，不该要求玩家先在前面的关卡里刷齐能力。
+	 * 只在 CS 能力集合组件已恢复存档状态之后执行，所以"试炼关"自己打开它即可，
+	 * 其他关卡保持 false 不受影响。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability")
+	bool bUnlockAllAbilitiesOnStart = false;
+
+	/** 把 1/2/3 三个内置能力一次性发给玩家 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability")
+	void UnlockAllAbilities(class UCS_AbilityCollectionComponent* Collection);
+
 	// ---------- 方块发光 ----------
 
 	/**
