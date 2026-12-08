@@ -652,6 +652,12 @@ void ACS_NatureCubeProjectile::SpawnTrailMarkActor(const FVector& Location, UNia
 		bOverridePathTint, PathTriggeredTint,
 		PathTransitionDuration);
 
+	// 被雷电触发后【叠加】的那一层：与上面的改色 / 换系统并存，
+	// 原来的自然路径不动，只在被雷碰过的轨迹上多生成一套（左右两侧各一份）。
+	Group->SetPathExtraVisual(
+		PathExtraFX, PathExtraFXScale, PathExtraFXSideOffset,
+		bOverridePathExtraTint, PathExtraTint);
+
 	FActorSpawnParameters Params;
 	Params.Owner = GetOwner();
 	Params.SpawnCollisionHandlingOverride = ESpawnActorCollisionHandlingMethod::AlwaysSpawn;

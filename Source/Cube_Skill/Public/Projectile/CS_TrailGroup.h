@@ -164,8 +164,28 @@ public:
 	 * 由 TriggerWholeTrail 调用。优先级：
 	 *   1. 勾了颜色覆盖 → 只改 User.Tint，粒子不中断（无空缺）
 	 *   2. 否则配了不同系统 → 双组件交叉淡化（旧粒子自然排空，不会空一段）
+	 * 附加层（PathExtraFX）与上面两条并存，最先处理。
 	 */
 	void SwapTrailSplineVisual();
+
+	/**
+	 * 设置"被雷电触发后叠加在路径上的附加特效"
+	 *
+	 * 与换色 / 换系统是两回事：这里只是额外再生成一层，
+	 * 原来的路径特效完全不动（叠加显示）。
+	 *
+	 * @param InFX            附加特效系统；为空 = 不叠加
+	 * @param InFXScale       组件缩放
+	 * @param InSideOffset    左右偏移（cm）：0 = 居中一份，>0 = 两侧各一份
+	 * @param bInOverrideTint 是否覆盖 User.Tint
+	 * @param InTint          覆盖的颜色
+	 */
+	void SetPathExtraVisual(
+		class UNiagaraSystem* InFX,
+		float InFXScale,
+		float InSideOffset,
+		bool bInOverrideTint,
+		const FLinearColor& InTint);
 
 	/**
 	 * 双组件交叉淡化：新系统挂到同一个 Actor 上，旧组件只 Deactivate
@@ -218,6 +238,40 @@ public:
 
 	/** 交叉淡化的过渡时长（秒） */
 	float PathTransitionDuration = 1.5f;
+
+	// ---------- 触发后叠加的附加特效 ----------
+
+	/**
+	 * 在样条 Actor 上生成附加特效
+	 *
+	 * 必须挂在【同一个带 SplineComponent 的 Actor】上，
+	 * 样条数据接口靠"所属 Actor 的第一个 USplineComponent"取曲线，
+	 * 换个 Actor 生成会直接跑到世界原点。
+	 * 一条轨迹只生成一次（触发会从每个轨迹点进来）。
+	 */
+	void SpawnPathExtraFX();
+
+	/** 附加特效系统；为空 = 不叠加 */
+	UPROPERTY()
+	TObjectPtr<class UNiagaraSystem> PathExtraFX;
+
+	/** 附加特效的组件缩放 */
+	float PathExtraFXScale = 1.f;
+
+	/** 左右偏移（cm）；0 = 只居中一份 */
+	float PathExtraFXSideOffset = 0.f;
+
+	/** 是否给附加特效覆盖 User.Tint */
+	bool bPathExtraOverrideTint = false;
+
+	/** 覆盖的颜色（对应 User.Tint） */
+	FLinearColor PathExtraTint = FLinearColor::White;
+
+	/** 是否已经生成过附加层，避免每次触发都重复生成 */
+	bool bPathExtraSpawned = false;
+
+	/** 已生成的附加特效组件（组销毁时统一回收） */
+	TArray<TWeakObjectPtr<class UNiagaraComponent>> PathExtraFXComps;
 
 	/** 视觉是否已经切换过，避免重复换系统/重复建组件 */
 	bool bTrailVisualSwapped = false;

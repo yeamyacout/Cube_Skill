@@ -29,11 +29,23 @@ public:
 	TArray<FCSReactionRule> Reactions;
 
 	/**
-	 * 填充一套默认内容（火 / 雷 / 自然 + 毒 / 减速 / 灼烧 / 导电 + 三条反应）
+	 * 填充一套默认内容（火 / 雷 / 自然 + 毒 / 减速 / 灼烧 / 导电 + 四条反应）
 	 *
-	 * 组件不配资产时也用它；编辑器命令let 创建资产时同样调用，
-	 * 保证「代码默认值」和「资产默认值」永远一致。
+	 * 组件不配资产时也用它；`CS_CreateStatusSet -reset` 也会用它整表重置。
+	 * 注意：这是"清空后重建"，会覆盖策划手填的 MarkFX。
 	 */
 	static void BuildDefaultContent(TArray<FCSStatusDef>& OutStatuses,
 		TArray<FCSReactionRule>& OutReactions);
+
+	/**
+	 * 合并默认内容：只补缺失，不覆盖已有配置
+	 *
+	 * 命令let 的默认行为。规则：
+	 *   · 状态按 StatusTag 精确匹配，已存在的行原样保留（MarkFX / 数值 / 时长都不动）；
+	 *   · 反应按 (IncomingTag, RequiredTag) 匹配，已存在的行保留，
+	 *     只在 ResultStatusTag 为空时补上默认值（这是"能触发但查不到表现"的常见原因）；
+	 *   · 资产里多出来的行（策划自己加的）一条都不删。
+	 */
+	static void MergeDefaultContent(TArray<FCSStatusDef>& InOutStatuses,
+		TArray<FCSReactionRule>& InOutReactions);
 };

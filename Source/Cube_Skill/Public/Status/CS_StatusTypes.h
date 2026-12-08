@@ -28,7 +28,16 @@ enum class ECS_StatusKind : uint8
 	SpeedModifier	UMETA(DisplayName = "Speed Modifier"),
 
 	/** 僵直（导电） */
-	Stun			UMETA(DisplayName = "Stun")
+	Stun			UMETA(DisplayName = "Stun"),
+
+	/**
+	 * 爆炸表现
+	 *
+	 * 只作为「爆炸长什么样」的定义存在于状态表里，配合 bAttachable = false，
+	 * 永远不会进入状态容器（不会被挂到敌人身上、不参与 Tick）。
+	 * 反应规则用 ResultStatusTag 指向它，取它的 MarkFX 播一次爆炸。
+	 */
+	ExplosionFX		UMETA(DisplayName = "Explosion (Presentation)")
 };
 
 /** 反应执行方式 */
@@ -104,6 +113,9 @@ struct FCSStatusDef
  *
  * 语义：新来的元素 IncomingTag 命中时，若敌人身上已有 RequiredTag，
  * 就按 Kind 执行结果，并按标记消耗参与属性。
+ *
+ * 职责边界：这里只写【条件 + 结果】，不写表现。
+ * 表现由 ResultStatusTag 指向状态表里那条定义提供（爆炸取它的 MarkFX）。
  */
 USTRUCT(BlueprintType)
 struct FCSReactionRule
@@ -122,7 +134,13 @@ struct FCSReactionRule
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Reaction")
 	ECS_ReactionKind Kind = ECS_ReactionKind::ApplyStatus;
 
-	/** 结果状态（爆炸时留空） */
+	/**
+	 * 结果状态
+	 *
+	 * ApplyStatus：真正会被挂上的状态（灼烧 / 导电）；
+	 * Explosion  ：指向状态表里的「爆炸表现」行（bAttachable=false），
+	 *              只用来取它的 MarkFX 播特效，不会挂到敌人身上。
+	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Reaction")
 	FGameplayTag ResultStatusTag;
 
@@ -229,5 +247,18 @@ namespace CSElementTags
 	inline FGameplayTag Conduct()
 	{
 		return FGameplayTag::RequestGameplayTag(TEXT("CSTags.Status.Conduct"), /*ErrorIfNotFound=*/false);
+	}
+
+	/**
+	 * 爆炸的标签（状态表里那条"爆炸表现"行的 tag）
+	 *
+	 * 它不是一个会被挂上的状态（bAttachable=false），
+	 * 只是给反应规则当 ResultStatusTag 用：
+	 *   条件在 FCSReactionRule（雷 + 火），
+	 *   表现在这条状态行的 MarkFX。
+	 */
+	inline FGameplayTag Explosion()
+	{
+		return FGameplayTag::RequestGameplayTag(TEXT("CSTags.Status.Explosion"), /*ErrorIfNotFound=*/false);
 	}
 }
