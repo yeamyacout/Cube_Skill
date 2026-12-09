@@ -1194,6 +1194,10 @@ void ACS_PlayerController::RequestReturnToMainMenu()
 		GI->ClearKilledEnemies();
 		GI->ClearCheckpoint();
 
+		// 音乐也要一起停：音频组件挂在 GameInstance 上，切关不会自动销毁，
+		// 不停的话主菜单会继续响着上一关的背景音乐（战斗音乐同理）。
+		GI->StopAllMusic();
+
 		GI->TravelToLevel(MainMenuLevelName);
 	}
 	else

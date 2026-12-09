@@ -508,6 +508,15 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
 	void StopBossBattleMusic(float FadeOutTime = 2.0f, float FadeInTime = 1.5f);
 
+	/**
+	 * 停掉所有音乐（背景 + 战斗）
+	 *
+	 * 回主菜单时用：音频组件挂在 GameInstance 上，跨关卡存活，
+	 * 切关不会自动停止——不清的话主菜单会继续响着上一关的背景音乐。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|GameInstance|Music")
+	void StopAllMusic();
+
 protected:
 	virtual void Init() override;
 

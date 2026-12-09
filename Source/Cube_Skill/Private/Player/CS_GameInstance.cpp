@@ -834,3 +834,24 @@ void UCS_GameInstance::StopBossBattleMusic(float FadeOutTime, float FadeInTime)
 
 	UE_LOG(LogTemp, Log, TEXT("[音乐] BOSS 战结束，环境音乐恢复（音量 %.2f）"), ExplorationMusicVolume);
 }
+
+void UCS_GameInstance::StopAllMusic()
+{
+	// 两个轨道都要停：战斗音乐和背景音乐是各自的 AudioComponent，
+	// 只停一个的话另一个会继续响。
+	if (IsValid(BossBattleMusicComp))
+	{
+		BossBattleMusicComp->Stop();
+	}
+
+	if (IsValid(ExplorationMusicComp))
+	{
+		ExplorationMusicComp->Stop();
+	}
+
+	// 清掉"当前背景音乐"的记录，避免下次进关卡时
+	// StopBossBattleMusic 又把它当成本关的音乐恢复出来
+	CurrentExplorationMusic = nullptr;
+
+	UE_LOG(LogTemp, Log, TEXT("[音乐] 已停止所有音乐"));
+}
