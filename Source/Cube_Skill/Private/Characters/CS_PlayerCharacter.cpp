@@ -1149,6 +1149,17 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 		AbilitySlotGemFXComps.SetNum(3);
 	}
 
+	// 开关只由代码控制：先把自动激活关掉。
+	// 否则组件会在注册时自己播起来，而 BeginPlay 比首次 Tick 早，
+	// 这时 Deactivate 未必拦得住，就出现"还没获得能力却有粒子"。
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		if (UNiagaraComponent* FXComp = AbilitySlotGemFXComps[Index].Get())
+		{
+			FXComp->SetAutoActivate(false);
+		}
+	}
+
 	// 三格都填好了就不用扫
 	bool bNeedScan = false;
 	for (int32 Index = 0; Index < 3; ++Index)
@@ -1236,6 +1247,7 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 			if (bMatched)
 			{
 				AbilitySlotGemFXComps[Index] = FXComp;
+				FXComp->SetAutoActivate(false);
 				break;
 			}
 		}
@@ -1272,15 +1284,15 @@ void ACS_PlayerCharacter::RefreshAbilityGemFX()
 
 		if (bShouldPlay)
 		{
-			if (!FXComp->IsActive())
-			{
-				// bReset=true：每次切回来都从头播，连按 1/2/3 不残留上一次的进度
-				FXComp->Activate(/*bReset=*/ true);
-			}
+			// 无条件重播，不再用 IsActive() 当条件：
+			// 组件可能正处在"被停过但还没真正停下"的中间态，
+			// 这时 IsActive() 说 false/true 都可能，判断反而会漏掉激活。
+			// 本函数只在切换 / 解锁 / 恢复时调用，不是每帧，重置的代价可以忽略。
+			FXComp->Activate(/*bReset=*/ true);
 		}
-		else if (FXComp->IsActive())
+		else
 		{
-			// Deactivate 而不是 DeactivateImmediate：让已喷出的粒子散完，是"渐渐熄"
+			// 无条件停，理由同上：只停"看起来在播"的组件会漏掉自动激活的那些
 			FXComp->Deactivate();
 		}
 	}

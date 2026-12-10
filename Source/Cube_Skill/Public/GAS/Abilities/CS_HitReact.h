@@ -43,6 +43,18 @@ public:
 	float DeadBodyLifetime = 5.f;
 
 protected:
+
+	/**
+	 * 受击冷却（秒）
+	 *
+	 * 触发一次受击蒙太奇后，这段时间内不再被新的受击打断。
+	 * Boss 靠它避免被玩家连续命中锁死。0 表示不限制。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "CS|HitReact", meta = (ClampMin = "0.0", Units = "s"))
+	float HitReactCooldown = 0.f;
+
+	/** 上一次触发受击的世界时间（秒） */
+	float LastHitReactTime = -1000.f;
 	/** 技能激活后开始监听化身身上的生命值变化。 */
 	virtual void ActivateAbility(const FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo, const FGameplayAbilityActivationInfo ActivationInfo, const FGameplayEventData* TriggerEventData) override;
 
