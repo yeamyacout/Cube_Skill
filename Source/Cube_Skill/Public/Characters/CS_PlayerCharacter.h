@@ -11,6 +11,7 @@ class UCameraComponent;
 class USpringArmComponent;
 class USceneComponent;
 class UMeshComponent;
+class UStaticMeshComponent;
 
 /** 丢出前某个展示组件自己的隐藏标记。收回时按组件还原，避免把未解锁宝石一起打开。 */
 struct FCSHeldCubeHiddenState
@@ -107,6 +108,20 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube")
 	TObjectPtr<USceneComponent> CubeDisplayMesh;
+
+	/**
+	 * 血条方块在蓝图视口里的位置和大小
+	 *
+	 * 只放一颗。拖它决定满血时游戏里方块的位置，缩放也以它为准。
+	 * 血量掉到 0 时，方块从这里沿摄像机向下滚 HealthCubeDrop。
+	 * 进游戏后这颗灰方块藏起来。
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|HealthCube", meta = (DisplayName = "血条方块"))
+	TObjectPtr<UStaticMeshComponent> HealthCubeFull;
+
+	/** 空血时方块相对满血位置往下移多少（摄像机局部，厘米） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|HealthCube", meta = (ClampMin = "0.0", DisplayName = "掉血下移"))
+	float HealthCubeDrop = 80.f;
 
 	/**
 	 * 丢出期间藏起手上的展示方块，并关掉 E/Q
