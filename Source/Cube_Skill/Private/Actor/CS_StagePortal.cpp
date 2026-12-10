@@ -508,6 +508,12 @@ void ACS_StagePortal::HandlePlayerEnter(UPrimitiveComponent* OverlappedComponent
 		}
 
 		GI->SavePlayerState(State);
+
+		// 清掉上一关的读档点：换关卡后应该从新关的出生点开始。
+		// 不清的话，玩家在新关还没踩过存档点就死，会复活到上一关那个
+		// Boss 检查点的坐标上——而那坐标在新关里往往悬在半空或地图外。
+		GI->ClearCheckpoint();
+
 		GI->TravelToLevelWithFade(NextLevelName);
 	}
 	else

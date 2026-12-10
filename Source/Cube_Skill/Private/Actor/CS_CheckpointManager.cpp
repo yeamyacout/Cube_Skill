@@ -290,6 +290,23 @@ void ACS_CheckpointManager::BindPlayer()
 	Health->OnDeath.AddDynamic(this, &ACS_CheckpointManager::HandlePlayerDeath);
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 已绑定玩家 %s"), *Pawn->GetName());
+
+	// 诊断：进关卡时玩家站在哪、脚下有没有地面。
+	// "从上一关切进来会掉出地图、直接开始这一关却正常"这种差异，
+	// 光看死亡日志判断不了，必须知道进关那一刻的位置。
+	{
+		const FVector SpawnLoc = Pawn->GetActorLocation();
+		FHitResult GroundHit;
+		FCollisionQueryParams Params(SCENE_QUERY_STAT(CS_RespawnSpawnCheck), false, Pawn);
+		const bool bHasGround = GetWorld() && GetWorld()->LineTraceSingleByChannel(
+			GroundHit, SpawnLoc, SpawnLoc - FVector(0.f, 0.f, 5000.f), ECC_WorldStatic, Params);
+
+		UE_LOG(LogTemp, Warning,
+			TEXT("[复活管理] 进关位置诊断：位置=%s | 脚下 %.0f 内有地面=%d（%s）| 虚空阈值=%.0f"),
+			*SpawnLoc.ToCompactString(), 5000.f, bHasGround ? 1 : 0,
+			bHasGround ? *GetNameSafe(GroundHit.GetActor()) : TEXT("无"),
+			VoidKillHeight);
+	}
 }
 
 
