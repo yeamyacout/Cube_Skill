@@ -5,11 +5,13 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
-#include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
 #include "Styling/CoreStyle.h"
+#include "UI/CS_UIFantasy.h"
+#include "Widgets/SWidget.h"
 
 UCS_InteractPromptWidget::UCS_InteractPromptWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -31,6 +33,25 @@ void UCS_InteractPromptWidget::NativeConstruct()
 	}
 
 	SetPromptText(PromptText);
+
+	// 检查点是"人走近就新建一个提示"，所以每次出场都播一遍缓入
+	PlayIntro();
+}
+
+
+void UCS_InteractPromptWidget::NativeDestruct()
+{
+	if (bIntroPlaying && IntroTimerHandle.IsValid())
+	{
+		if (TSharedPtr<SWidget> SlateWidget = GetCachedWidget())
+		{
+			SlateWidget->UnRegisterActiveTimer(IntroTimerHandle.ToSharedRef());
+		}
+	}
+	IntroTimerHandle.Reset();
+	bIntroPlaying = false;
+
+	Super::NativeDestruct();
 }
 
 
@@ -41,40 +62,99 @@ void UCS_InteractPromptWidget::BuildDefaultLayout()
 		return;
 	}
 
-	// 根节点：一个铺满屏幕的 Overlay，
-	// 里面用对齐方式把提示条压在下方居中。
-	// 注意 UVerticalBox 本身没有 SetVerticalAlignment/SetHorizontalAlignment，
-	// 对齐要设在槽（Slot）上。
-	UVerticalBox* RootBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("RootBox"));
-	WidgetTree->RootWidget = RootBox;
+	// 根：铺满屏幕的 Overlay，把提示条压在上方居中。
+	// 放头顶而不是屏幕下方，是因为下方被血条和交互键位占了，
+	// 玩家视线又主要在看前方，抬头一眼就能看到。
+	UOverlay* Root = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("PromptRoot"));
+	WidgetTree->RootWidget = Root;
 
-	// 固定尺寸的容器，避免文字长短导致提示条忽大忽小
 	USizeBox* SizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PromptSizeBox"));
-	SizeBox->SetHeightOverride(56.f);
+	SizeBox->SetHeightOverride(64.f);
 
-	// AddChildToVerticalBox 会返回新槽，直接用它设对齐，
-	// 避开变量名 Slot 与 UWidget::Slot 成员重名的编译警告。
-	if (UVerticalBoxSlot* VerticalSlot = RootBox->AddChildToVerticalBox(SizeBox))
+	if (UOverlaySlot* RootSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(SizeBox)))
 	{
-		VerticalSlot->SetHorizontalAlignment(HAlign_Center);
-		VerticalSlot->SetVerticalAlignment(VAlign_Bottom);
-		VerticalSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 160.f));
+		RootSlot->SetHorizontalAlignment(HAlign_Center);
+		RootSlot->SetVerticalAlignment(VAlign_Top);
+		RootSlot->SetPadding(FMargin(0.f, 96.f, 0.f, 0.f));
 	}
 
-	// 半透明黑底，保证任何场景亮度下文字都看得清
-	UBorder* Background = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptBackground"));
-	Background->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.55f));
-	Background->SetPadding(FMargin(28.f, 10.f));
-	SizeBox->AddChild(Background);
+	// 金边 + 深色底：和帮助、能力说明同一套皮肤，不再是裸文字条
+	UBorder* GoldFrame = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptGoldFrame"));
+	GoldFrame->SetBrushColor(CS::UI::Gold());
+	GoldFrame->SetPadding(FMargin(2.f));
+	SizeBox->AddChild(GoldFrame);
+
+	PromptCard = GoldFrame;
+
+	UBorder* CardBackground = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptCard"));
+	CardBackground->SetBrushColor(CS::UI::DarkCard());
+	CardBackground->SetPadding(FMargin(30.f, 12.f));
+	GoldFrame->SetContent(CardBackground);
 
 	PromptTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("PromptText"));
 	if (PromptTextBlock)
 	{
-		PromptTextBlock->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 22));
-		PromptTextBlock->SetColorAndOpacity(FSlateColor(FLinearColor::White));
+		// 换字体：跟其它界面同一套（有主题字体就用主题字体），金色加描边
+		PromptTextBlock->SetFont(CS::UI::MakeFont(24, /*bTitle=*/false, /*bOutline=*/true));
+		PromptTextBlock->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
 		PromptTextBlock->SetJustification(ETextJustify::Center);
-		Background->SetContent(PromptTextBlock);
+		CardBackground->SetContent(PromptTextBlock);
 	}
+}
+
+
+void UCS_InteractPromptWidget::PlayIntro()
+{
+	if (!IsValid(PromptCard) || !WidgetTree)
+	{
+		return;
+	}
+
+	PromptCard->SetRenderOpacity(0.f);
+	PromptCard->SetRenderTranslation(FVector2D(0.f, IntroOffsetY));
+
+	IntroElapsed = 0.f;
+	bIntroPlaying = true;
+
+	if (IntroTimerHandle.IsValid())
+	{
+		return;
+	}
+
+	// 世界可能被别的界面暂停；用 Slate 的活动计时器（真时间）才不会被冻住
+	if (TSharedPtr<SWidget> SlateWidget = GetCachedWidget())
+	{
+		IntroTimerHandle = SlateWidget->RegisterActiveTimer(0.f,
+			FWidgetActiveTimerDelegate::CreateUObject(this, &UCS_InteractPromptWidget::HandleIntroTimer));
+	}
+}
+
+
+EActiveTimerReturnType UCS_InteractPromptWidget::HandleIntroTimer(double InCurrentTime, float InDeltaTime)
+{
+	(void)InCurrentTime;
+
+	if (!bIntroPlaying || !IsValid(PromptCard))
+	{
+		return EActiveTimerReturnType::Stop;
+	}
+
+	IntroElapsed += InDeltaTime;
+	const float Alpha = FMath::Clamp(IntroElapsed / IntroDuration, 0.f, 1.f);
+
+	// ease-out：上面落下来，起步快、落定稳
+	const float Eased = 1.f - FMath::Pow(1.f - Alpha, 3.f);
+
+	PromptCard->SetRenderOpacity(Eased);
+	PromptCard->SetRenderTranslation(FVector2D(0.f, (1.f - Eased) * IntroOffsetY));
+
+	if (Alpha >= 1.f)
+	{
+		bIntroPlaying = false;
+		return EActiveTimerReturnType::Stop;
+	}
+
+	return EActiveTimerReturnType::Continue;
 }
 
 

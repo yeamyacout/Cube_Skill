@@ -2,10 +2,136 @@
 
 #include "UI/CS_PauseMenuWidget.h"
 
+#include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
 #include "Components/Button.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/SizeBox.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
 #include "Player/CS_PlayerController.h"
+#include "UI/CS_UIFantasy.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSPauseMenu, Log, All);
+
+
+TSharedRef<SWidget> UCS_PauseMenuWidget::RebuildWidget()
+{
+	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	{
+		BuildFantasyLayout();
+	}
+
+	return Super::RebuildWidget();
+}
+
+
+void UCS_PauseMenuWidget::BuildFantasyLayout()
+{
+	if (!WidgetTree)
+	{
+		return;
+	}
+
+	bLayoutBuilt = true;
+	WidgetTree->RootWidget = nullptr;
+
+	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("PauseRoot"), 0.78f);
+	if (!Root)
+	{
+		return;
+	}
+	WidgetTree->RootWidget = Root;
+
+	USizeBox* PanelSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("PausePanelSize"));
+	PanelSize->SetWidthOverride(620.f);
+
+	if (UOverlaySlot* PanelSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(PanelSize)))
+	{
+		PanelSlot->SetHorizontalAlignment(HAlign_Center);
+		PanelSlot->SetVerticalAlignment(VAlign_Center);
+		PanelSlot->SetPadding(FMargin(32.f));
+	}
+
+	UBorder* GoldFrame = CS::UI::MakeGoldFrame(WidgetTree, TEXT("PauseGoldFrame"));
+	PanelSize->SetContent(GoldFrame);
+
+	UBorder* CardBackground = CS::UI::MakeCard(WidgetTree, TEXT("PauseCardBackground"),
+		FMargin(48.f, 36.f, 48.f, 30.f));
+	GoldFrame->SetContent(CardBackground);
+
+	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("PauseColumn"));
+	CardBackground->SetContent(Column);
+
+	USizeBox* Diamond = CS::UI::MakeDiamond(WidgetTree, TEXT("PauseDiamond"));
+	if (UVerticalBoxSlot* DiamondSlot = Column->AddChildToVerticalBox(Diamond))
+	{
+		DiamondSlot->SetHorizontalAlignment(HAlign_Center);
+		DiamondSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
+	}
+
+	UTextBlock* Title = CS::UI::MakeTitle(WidgetTree, TEXT("PauseTitle"),
+		FText::FromString(TEXT("游戏已暂停")), 42);
+	if (UVerticalBoxSlot* TitleSlot = Column->AddChildToVerticalBox(Title))
+	{
+		TitleSlot->SetHorizontalAlignment(HAlign_Fill);
+		TitleSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
+	}
+
+	USizeBox* Divider = CS::UI::MakeDivider(WidgetTree, TEXT("PauseDivider"));
+	if (UVerticalBoxSlot* DividerSlot = Column->AddChildToVerticalBox(Divider))
+	{
+		DividerSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 28.f));
+	}
+
+	// ---------- 继续游戏 ----------
+
+	USizeBox* ContinueSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("ContinueButtonSize"));
+	ContinueSize->SetWidthOverride(420.f);
+	ContinueSize->SetHeightOverride(64.f);
+
+	ContinueButton = CS::UI::MakeButton(WidgetTree, TEXT("CS_ContinueButton"),
+		FText::FromString(TEXT("继续游戏")), 24);
+	ContinueSize->SetContent(ContinueButton);
+
+	if (UVerticalBoxSlot* ContinueSlot = Column->AddChildToVerticalBox(ContinueSize))
+	{
+		ContinueSlot->SetHorizontalAlignment(HAlign_Center);
+		ContinueSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 18.f));
+	}
+
+	// ---------- 回到主界面 ----------
+
+	USizeBox* MainMenuSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("MainMenuButtonSize"));
+	MainMenuSize->SetWidthOverride(420.f);
+	MainMenuSize->SetHeightOverride(64.f);
+
+	MainMenuButton = CS::UI::MakeButton(WidgetTree, TEXT("CS_MainMenuButton"),
+		FText::FromString(TEXT("返回主界面")), 24);
+	MainMenuSize->SetContent(MainMenuButton);
+
+	if (UVerticalBoxSlot* MainMenuSlot = Column->AddChildToVerticalBox(MainMenuSize))
+	{
+		MainMenuSlot->SetHorizontalAlignment(HAlign_Center);
+		MainMenuSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 22.f));
+	}
+
+	// ---------- 底部提示 ----------
+
+	UTextBlock* Hint = CS::UI::MakeHint(WidgetTree, TEXT("PauseHint"),
+		FText::FromString(TEXT("按 ESC 继续游戏")));
+	if (UVerticalBoxSlot* HintSlot = Column->AddChildToVerticalBox(Hint))
+	{
+		HintSlot->SetHorizontalAlignment(HAlign_Center);
+	}
+}
+
 
 void UCS_PauseMenuWidget::NativeConstruct()
 {

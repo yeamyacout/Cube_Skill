@@ -2,11 +2,13 @@
 
 #include "CoreMinimal.h"
 #include "Blueprint/UserWidget.h"
+#include "Types/WidgetActiveTimerDelegate.h"
 #include "CS_MainMenuWidget.generated.h"
 
 class ACS_MainMenuCube;
 class UButton;
 class UWidget;
+class FActiveTimerHandle;
 
 /**
  * 主菜单面板：开始游戏 / 退出游戏 + 拖拽方块区域
@@ -44,7 +46,38 @@ public:
 
 protected:
 	virtual void NativeOnInitialized() override;
+	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
+
+	/**
+	 * 布局完成后校正按钮的实际显示尺寸
+	 *
+	 * 为什么还要这一步：WBP 里按钮的尺寸由 CanvasPanel 的槽位和锚点决定，
+	 * 只改控件自身的期望尺寸可能被布局压回去。这里等第一帧真正排完版，
+	 * 量一下屏幕上的实际大小，不够就用渲染缩放补足，保证肉眼看到的是大按钮。
+	 */
+	EActiveTimerReturnType HandleEnsureButtonSize(double InCurrentTime, float InDeltaTime);
+
+	/** 需要校正尺寸的按钮（弱引用：控件树自己持有它们） */
+	TArray<TWeakObjectPtr<UButton>> MenuButtons;
+
+	/** 尺寸校正计时器 */
+	TSharedPtr<FActiveTimerHandle> SizeTimerHandle;
+
+	/** 是否已经校正过 */
+	bool bSizeAdjusted = false;
+
+	/** 尺寸校正尝试次数：布局没跑完时多等几帧 */
+	int32 SizeAttempts = 0;
+
+	/** 是否已经把按钮槽位改到目标尺寸 */
+	bool bLayoutForced = false;
+
+	/** 是否已经加过标题「神骸魔方」 */
+	bool bTitleAdded = false;
+
+	/** 把标题加到主菜单根面板上（只在运行时，不写 WBP 资产） */
+	void AddMenuTitle();
 
 	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
 	virtual FReply NativeOnMouseMove(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;

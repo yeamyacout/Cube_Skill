@@ -10,6 +10,7 @@
 #include "InputActionValue.h"
 #include "InputMappingContext.h"
 #include "InputCoreTypes.h"
+#include "HAL/PlatformTime.h"
 #include "Camera/CameraComponent.h"
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
@@ -139,13 +140,8 @@ void ACS_PlayerController::SetupInputComponent()
 	{
 		RawInput->BindKey(EKeys::K, IE_Pressed, this, &ACS_PlayerController::DebugKillPlayer);
 
-		// Tab 关闭能力说明。
-		//
-		// 为什么绑在控制器而不是控件上：
-		//   控件要收键盘事件必须抢焦点，而抢焦点会让玩家的 WASD / 鼠标视角失效
-		//   （说明界面本来就设计成"不暂停、边看边动"）。
-		//   绑在控制器上则不依赖焦点，也不影响角色移动。
-		RawInput->BindKey(EKeys::Tab, IE_Pressed, this, &ACS_PlayerController::HandleAbilityTipCloseKey);
+		// 提示类界面统一用 P 关闭（见 HandleHelpAction），
+		// 这里不再单独绑 Tab：多一个关闭键只会让玩家记两套。
 	}
 
 	// ---------- 方块翻转 ----------
@@ -1085,7 +1081,8 @@ void ACS_PlayerController::HandleAppActivationChanged(const bool bIsActive)
 		return;
 	}
 
-	if (!IsLocalController() || IsPauseMenuOpen() || IsHelpUIOpen() || IsVictoryUIOpen())
+	// 模态提示开着时说明游戏已经停了，不用再叠一个暂停菜单
+	if (!IsLocalController() || IsPauseMenuOpen() || IsHelpUIOpen() || IsVictoryUIOpen() || IsModalUIOpen())
 	{
 		return;
 	}
@@ -1197,7 +1194,7 @@ void ACS_PlayerController::OpenPauseMenu()
 	// 帮助界面开着时不叠暂停菜单：两套界面共用同一个"世界已暂停"状态，
 	// 叠在一起后关掉其中一个就会把世界放开，另一个还留在屏幕上。
 	// 想暂停就先按 P 关掉帮助。
-	if (IsHelpUIOpen() || IsVictoryUIOpen())
+	if (IsHelpUIOpen() || IsVictoryUIOpen() || IsModalUIOpen())
 	{
 		return;
 	}
@@ -1434,7 +1431,35 @@ void ACS_PlayerController::SetupHelpInput(UEnhancedInputComponent* EnhancedInput
 
 void ACS_PlayerController::HandleHelpAction()
 {
+	// P 是统一的"关闭键"：任何提示开着时，P 只负责关提示，
+	// 不能顺手把帮助面板一起弹出来。
+	if (IsAbilityTipOpen())
+	{
+		HideAbilityTip();
+		return;
+	}
+
+	if (IsModalUIOpen() && IsValid(ModalWidget))
+	{
+		// 剧情 / 检查点提示自己也会处理 P，这里只是焦点丢了之后的兜底
+		ModalWidget->RemoveFromParent();
+		NotifyTipClosed();
+		return;
+	}
+
+	// 同一个 P 可能先被控件处理掉（Slate 先收到），这里再挡一下，
+	// 否则会出现"提示刚关掉、帮助立刻弹出"。
+	if (FPlatformTime::Seconds() - LastTipCloseTime < 0.3)
+	{
+		return;
+	}
+
 	ToggleHelpUI();
+}
+
+void ACS_PlayerController::NotifyTipClosed()
+{
+	LastTipCloseTime = FPlatformTime::Seconds();
 }
 
 bool ACS_PlayerController::IsHelpUIOpen() const
@@ -1575,13 +1600,20 @@ bool ACS_PlayerController::ShowAbilityTip(UCS_CubeAbilityDataAsset* InAbility)
 	// 必须在 AddToViewport 之前塞数据：NativeConstruct 时就要读到能力
 	AbilityTipWidget->SetAbility(InAbility);
 
-	// 不抢焦点、不暂停：玩家可以边看边动。
-	// 关闭靠控制器上的 Tab 键绑定（HandleAbilityTipCloseKey），不依赖控件焦点——
-	// 控件抢焦点会让 WASD 和鼠标视角失效，和"不暂停"的初衷冲突。
-	AbilityTipWidget->SetIsFocusable(false);
+	// 提示是模态的：和暂停菜单一样锁游戏、出鼠标。
+	// 必须在 AddToViewport 之前设置可聚焦，否则 Slate 建完后键盘焦点抢不到，
+	// "任意键关闭"就永远不会触发。
+	AbilityTipWidget->SetIsFocusable(true);
 	AbilityTipWidget->AddToViewport(90);
 
-	UE_LOG(LogTemp, Log, TEXT("[能力说明] 已弹出：%s"), *GetNameSafe(InAbility));
+	if (!PushModalUI(AbilityTipWidget))
+	{
+		// 已经有别的菜单/模态界面：这次说明直接放弃，不要留一个点不掉的界面
+		HideAbilityTip();
+		return false;
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[能力说明] 已弹出（世界已暂停）：%s"), *GetNameSafe(InAbility));
 	return true;
 }
 
@@ -1590,7 +1622,10 @@ void ACS_PlayerController::HideAbilityTip()
 {
 	if (IsValid(AbilityTipWidget))
 	{
+		// 先恢复暂停/输入，再移除：顺序反了会留下"界面没了但世界还停着"
+		PopModalUI(AbilityTipWidget);
 		AbilityTipWidget->RemoveFromParent();
+		NotifyTipClosed();
 	}
 
 	AbilityTipWidget = nullptr;
@@ -1600,6 +1635,115 @@ void ACS_PlayerController::HideAbilityTip()
 bool ACS_PlayerController::IsAbilityTipOpen() const
 {
 	return IsValid(AbilityTipWidget) && AbilityTipWidget->IsInViewport();
+}
+
+
+// ============================================================
+//  模态提示（剧情提示 / 能力说明）
+// ============================================================
+
+bool ACS_PlayerController::PushModalUI(UUserWidget* Widget)
+{
+	if (!IsLocalController() || !IsValid(Widget))
+	{
+		return false;
+	}
+
+	// 保险：上一次模态控件被外部销毁却没走 PopModalUI 时，这里先把世界放开，
+	// 否则玩家会永久卡在暂停状态，只能强退。
+	if (bModalPausedWorld && !IsValid(ModalWidget))
+	{
+		bModalPausedWorld = false;
+		UGameplayStatics::SetGamePaused(this, false);
+		ApplyMenuInputMode(false, nullptr);
+	}
+
+	// 已经有别的暂停类界面：不叠。叠起来之后谁先关谁把世界放开，另一套就悬空了。
+	if (IsPauseMenuOpen() || IsHelpUIOpen() || IsVictoryUIOpen())
+	{
+		return false;
+	}
+
+	// 切关期间世界不能停：加载界面靠世界计时器轮询进度
+	if (const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->IsTravelling())
+		{
+			return false;
+		}
+	}
+
+	// 同一个控件重复 Push：当作已经打开，不能重置"谁负责暂停"的状态
+	if (ModalWidget.Get() == Widget)
+	{
+		return true;
+	}
+
+	// 已经有一个模态提示：后来的直接放弃（调用方收到 false 会关掉自己）
+	if (IsValid(ModalWidget))
+	{
+		return false;
+	}
+
+	ModalWidget = Widget;
+	bModalPausedWorld = !UGameplayStatics::IsGamePaused(this);
+
+	// 顺序和暂停菜单一致：先切输入模式/焦点，再暂停世界，
+	// 避免出现"世界冻住了但鼠标还没出来"的一帧。
+	ApplyMenuInputMode(true, Widget);
+
+	if (bModalPausedWorld)
+	{
+		UGameplayStatics::SetGamePaused(this, true);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 模态提示已打开：%s（本次%s暂停世界）"),
+		*GetNameSafe(Widget), bModalPausedWorld ? TEXT("负责") : TEXT("不负责"));
+	return true;
+}
+
+
+void ACS_PlayerController::PopModalUI(UUserWidget* Widget)
+{
+	if (ModalWidget.Get() != Widget)
+	{
+		// 不是当前模态：可能已经被别的界面接管，不能动暂停/输入，否则会误放开世界
+		return;
+	}
+
+	ModalWidget = nullptr;
+
+	if (bModalPausedWorld)
+	{
+		UGameplayStatics::SetGamePaused(this, false);
+		bModalPausedWorld = false;
+	}
+
+	// 按实际状态收尾：别的菜单还开着就把输入交给它，否则恢复纯游戏输入
+	if (IsPauseMenuOpen())
+	{
+		ApplyMenuInputMode(true, PauseMenuWidget.Get());
+	}
+	else if (IsHelpUIOpen())
+	{
+		ApplyMenuInputMode(true, HelpWidget.Get());
+	}
+	else if (IsVictoryUIOpen())
+	{
+		ApplyMenuInputMode(true, VictoryWidget.Get());
+	}
+	else
+	{
+		ApplyMenuInputMode(false, nullptr);
+	}
+
+	UE_LOG(LogTemp, Log, TEXT("[CS_PlayerController] 模态提示已关闭：%s"), *GetNameSafe(Widget));
+}
+
+
+bool ACS_PlayerController::IsModalUIOpen() const
+{
+	return IsValid(ModalWidget) && ModalWidget->IsInViewport();
 }
 
 

@@ -41,6 +41,29 @@ public:
 
 protected:
 	virtual void NativeOnInitialized() override;
+	virtual void NativeConstruct() override;
+
+	/** 在 Slate 建好之前重建布局（WBP 设计器里的旧样式会被替换） */
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+
+	/** 奇幻风加载界面：关名 + 进度条 + 随机提示 */
+	void BuildFantasyLayout();
+
+	/** 把 Construct 之前收到的关卡名/进度/提示补显示出来 */
+	void ApplyPendingValues();
+
+	/** 是否用 C++ 重建奇幻风界面（关掉则用 WBP 设计器里的布局） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|Loading|Style")
+	bool bUseCppFantasyLayout = true;
+
+	/** 布局是否已经建过（RebuildWidget 可能被多次调用） */
+	bool bLayoutBuilt = false;
+
+	/** AddToViewport 之前收到的值，先存下来等布局建好再写进去 */
+	float PendingProgress = 0.f;
+	FText PendingLevelName;
+	FText PendingTip;
+	bool bHasLevelName = false;
 
 	/** 进度条，控件名 LoadingBar */
 	UPROPERTY(meta = (BindWidgetOptional))

@@ -23,7 +23,10 @@ public class Cube_Skill : ModuleRules
 			"GameplayTasks",
 			"UMG",
 			"Niagara",
-			"EngineCameras"
+			"EngineCameras",
+			// 公共头文件（CS_UIFantasy.h）暴露了 FSlateFontInfo/FMargin，
+			// 挂到 Public 依赖里，避免依赖 Cube_Skill 的模块找不到 SlateCore 头
+			"SlateCore"
 		});
 
 		// Slate/SlateCore 用于淡入淡出遮罩和关卡切换时的加载界面
@@ -31,7 +34,7 @@ public class Cube_Skill : ModuleRules
 		// MoviePlayer：OpenLevel 阻塞主线程期间盖一层纯黑（走独立线程，UMG 做不到）
 		PrivateDependencyModuleNames.AddRange(new string[]
 		{
-			"Slate", "SlateCore", "AssetRegistry", "MoviePlayer"
+			"Slate", "AssetRegistry", "MoviePlayer"
 		});
 		
 		// Uncomment if you are using online features

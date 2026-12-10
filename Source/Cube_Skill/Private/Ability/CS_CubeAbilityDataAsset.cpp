@@ -41,9 +41,9 @@ UCS_CubeAbilityDataAsset* UCS_CubeAbilityDataAsset::CreateDefaultAbility(UObject
 
 	static const FLinearColor DefaultColors[3] =
 	{
-		FLinearColor(1.f, 0.15f, 0.05f),
-		FLinearColor(0.55f, 0.15f, 1.f),
-		FLinearColor(0.15f, 0.9f, 0.2f)
+		FLinearColor(1.f, 0.30f, 0.06f),   // 火焰：橙红
+		FLinearColor(0.42f, 0.30f, 1.f),   // 雷电：蓝偏紫
+		FLinearColor(0.45f, 0.92f, 0.42f)  // 自然：偏浅的绿
 	};
 
 	// 三种能力的显示名：用神话名字而不是元素名，
