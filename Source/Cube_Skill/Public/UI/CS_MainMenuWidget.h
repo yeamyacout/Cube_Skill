@@ -36,6 +36,12 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|MainMenu")
 	void SetPreviewCube(ACS_MainMenuCube* InCube);
 
+	/**
+	 * 真正切到下一关。
+	 * 点开始游戏时先不调它：等铁栅升起、镜头推到铁栅处，控制器再来调。
+	 */
+	void CommitStartTravel();
+
 protected:
 	virtual void NativeOnInitialized() override;
 	virtual void NativeDestruct() override;
@@ -119,6 +125,12 @@ private:
 
 	/** 是否正在拖拽 */
 	bool bDragging = false;
+
+	/** 已经点过开始游戏。过场还没播完时再点一次不能再开一条。 */
+	bool bStartCommitted = false;
+
+	/** TravelToLevel 只走一次。过场结束和销毁可能撞在同一帧。 */
+	bool bTravelStarted = false;
 
 	/**
 	 * 上一帧的鼠标屏幕坐标

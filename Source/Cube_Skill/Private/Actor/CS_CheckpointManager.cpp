@@ -1094,24 +1094,6 @@ void ACS_CheckpointManager::ExecuteRespawn()
 		Ctrl->SetControlRotation(FRotator(0.f, RespawnRot.Yaw, 0.f));
 	}
 
-	// 诊断：传送后确认相机确实跟着 Pawn 过来了。
-	// 如果相机世界位置还停在死亡点附近，说明相机没有重新附着到 Pawn，
-	// 这才是"视角固定在大腿旁边、不跟随角色"的根源。
-	if (APlayerController* PC = UGameplayStatics::GetPlayerController(this, 0))
-	{
-		if (UCameraComponent* Cam = Pawn->FindComponentByClass<UCameraComponent>())
-		{
-			const float DistToPawn = FVector::Dist(Cam->GetComponentLocation(), Pawn->GetActorLocation());
-			UE_LOG(LogTemp, Log,
-				TEXT("[相机诊断] 传送后 相机世界位置=%s，Pawn=%s，距离=%.0f，激活=%s，父组件=%s"),
-				*Cam->GetComponentLocation().ToCompactString(),
-				*Pawn->GetActorLocation().ToCompactString(),
-				DistToPawn,
-				Cam->IsActive() ? TEXT("是") : TEXT("否"),
-				Cam->GetAttachParent() ? *Cam->GetAttachParent()->GetName() : TEXT("无"));
-		}
-	}
-
 	// 3. 复位敌人
 	ResetEnemies();
 
