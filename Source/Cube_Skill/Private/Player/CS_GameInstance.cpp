@@ -19,6 +19,7 @@
 #include "Misc/ConfigCacheIni.h"
 #include "UI/CS_LoadingScreenWidget.h"
 
+#include "UObject/ConstructorHelpers.h"
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/Colors/SColorBlock.h"
 
@@ -46,6 +47,16 @@ UCS_GameInstance::UCS_GameInstance()
 	LevelDisplayNames.Add(TEXT("L_DarkCastle2"), NSLOCTEXT("CSLevel", "L_DarkCastle2", "猩红炼狱"));
 	LevelDisplayNames.Add(TEXT("L_MainMenu"), NSLOCTEXT("CSLevel", "L_MainMenu", "主菜单"));
 	LevelDisplayNames.Add(TEXT("TestMap"), NSLOCTEXT("CSLevel", "TestMap", "最终试炼"));
+
+	// 加载界面控件原先只按字符串路径在 BeginLoadingScreen 里 LoadClass，
+	// 这条路径对 cooker 不可见 → WBP_LoadingScreen 不进包 → 打包版永远没有加载界面。
+	// 在 CDO 上显式引用一次，cook 就能把它（及其依赖）带进包。
+	static ConstructorHelpers::FClassFinder<UCS_LoadingScreenWidget> LoadingScreenFinder(
+		TEXT("/Game/UI/Loading/WBP_LoadingScreen"));
+	if (LoadingScreenFinder.Succeeded())
+	{
+		LoadingScreenWidgetClass = LoadingScreenFinder.Class;
+	}
 }
 
 

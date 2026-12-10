@@ -26,12 +26,15 @@ UCS_VictoryWidget::UCS_VictoryWidget(const FObjectInitializer& ObjectInitializer
 
 TSharedRef<SWidget> UCS_VictoryWidget::RebuildWidget()
 {
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bBuiltCppLayout = bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime();
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("胜利界面"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 

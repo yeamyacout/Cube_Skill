@@ -75,6 +75,15 @@ ACS_LightningCubeProjectile::ACS_LightningCubeProjectile()
 	{
 		EnemyHitFX = HitFinder.Object;
 	}
+
+	// 冲刺路径样条蓝图同样只被字符串路径引用：不进包时 SpawnDashSplineVFX 会
+	// 退化成"在起点放一发 NS_Lightning_01b"，看起来就是冲刺特效不对。
+	// 在 CDO 上显式引用一次，让 cook 把它带进包。
+	static ConstructorHelpers::FClassFinder<AActor> SplineVFXFinder(DefaultSplineVFXClassPath);
+	if (SplineVFXFinder.Succeeded())
+	{
+		TeleportSplineVFXClass = SplineVFXFinder.Class;
+	}
 }
 
 

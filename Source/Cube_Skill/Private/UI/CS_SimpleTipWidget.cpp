@@ -250,12 +250,15 @@ TSharedRef<SWidget> UCS_SimpleTipWidget::RebuildWidget()
 	//
 	// 必须排除设计器预览（IsDesignTime）：预览时 WidgetTree 就是 WBP 资产自己的树，
 	// 在这里重建会把运行时控件写进资产，保存后 WBP 设计器就被污染了。
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bBuiltCppLayout = bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime();
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("剧情提示"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 

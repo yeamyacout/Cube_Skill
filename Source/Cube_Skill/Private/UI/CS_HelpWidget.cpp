@@ -65,12 +65,15 @@ TArray<FCSHelpSection> UCS_HelpWidget::MakeDefaultSections()
 
 TSharedRef<SWidget> UCS_HelpWidget::RebuildWidget()
 {
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bBuiltCppLayout = bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime();
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("帮助面板"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 

@@ -86,6 +86,16 @@ ACS_NatureCubeProjectile::ACS_NatureCubeProjectile()
 	{
 		TrailFX = TrailFinder.Object;
 	}
+
+	// 轨迹样条蓝图是"整条雾路"的载体，原先只有 EnsureTrailSplineActor 里的字符串
+	// LoadClass 引用它 —— 打包后那个类不在包里，自然方块的路径就整条消失。
+	// 在 CDO 上显式引用，cook 才会把 _SplineVFX 里这条 BP 一起带进包。
+	static ConstructorHelpers::FClassFinder<AActor> TrailSplineFinder(
+		CSANatureCubeLocals::DefaultTrailSplineClassPath);
+	if (TrailSplineFinder.Succeeded())
+	{
+		TrailSplineVFXClass = TrailSplineFinder.Class;
+	}
 }
 
 
