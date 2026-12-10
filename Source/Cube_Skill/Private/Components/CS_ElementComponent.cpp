@@ -19,6 +19,7 @@
 #include "NiagaraSystem.h"
 #include "Projectile/CS_TrailFXUtility.h"
 #include "Status/CS_StatusDataAsset.h"
+#include "UObject/ConstructorHelpers.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSElement, Log, All);
 
@@ -47,6 +48,17 @@ UCS_ElementComponent::UCS_ElementComponent()
 	// 只有存在状态时才需要 Tick，创建时先关掉
 	PrimaryComponentTick.bCanEverTick = true;
 	PrimaryComponentTick.bStartWithTickEnabled = false;
+
+	// 打包只收"引用链"：字符串路径的 LoadObject 不会让 cooker 把资产带进包，
+	// 状态表丢了以后，它引用的 MarkFX（火星 / 灼烧 / 自然标记 / 爆炸）会一起丢，
+	// 表现就是敌人身上再也挂不上任何属性特效。
+	// 这条在 CDO 上建硬引用，cook 时能顺着进包；蓝图里仍然可以覆盖 StatusSet。
+	static ConstructorHelpers::FObjectFinder<UCS_StatusSetDataAsset> StatusSetFinder(
+		TEXT("/Game/Status/DA_CS_StatusSet.DA_CS_StatusSet"));
+	if (StatusSetFinder.Succeeded())
+	{
+		StatusSet = StatusSetFinder.Object;
+	}
 }
 
 

@@ -19,12 +19,15 @@ DEFINE_LOG_CATEGORY_STATIC(LogCSPauseMenu, Log, All);
 
 TSharedRef<SWidget> UCS_PauseMenuWidget::RebuildWidget()
 {
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bBuiltCppLayout = bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime();
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("暂停菜单"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 

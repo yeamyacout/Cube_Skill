@@ -40,8 +40,9 @@ void UCS_LoadingScreenWidget::NativeOnInitialized()
 TSharedRef<SWidget> UCS_LoadingScreenWidget::RebuildWidget()
 {
 	const bool bRuntime = WidgetTree && !IsDesignTime();
+	const bool bBuiltCppLayout = bRuntime && bUseCppFantasyLayout && !bLayoutBuilt;
 
-	if (bRuntime && bUseCppFantasyLayout && !bLayoutBuilt)
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 		UE_LOG(LogCSLoading, Log, TEXT("[加载] 使用 C++ 布局，背景纯黑"));
@@ -77,7 +78,9 @@ TSharedRef<SWidget> UCS_LoadingScreenWidget::RebuildWidget()
 		UE_LOG(LogCSLoading, Log, TEXT("[加载] 使用 WBP 布局，已补纯黑底"));
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("加载界面"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 

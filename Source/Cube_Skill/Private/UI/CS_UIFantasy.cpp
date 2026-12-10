@@ -18,6 +18,8 @@
 #include "Engine/Font.h"
 #include "Styling/CoreStyle.h"
 
+DEFINE_LOG_CATEGORY(LogCSUI);
+
 namespace
 {
 	/** 约定字体路径：导入字体资产后放到这两个路径即可自动生效 */
@@ -156,6 +158,22 @@ FSlateFontInfo CS::UI::MakeFont(int32 Size, bool bTitle, bool bOutline)
 	FSlateFontInfo Info = Font
 		? FSlateFontInfo(Font, static_cast<float>(Size))
 		: FCoreStyle::GetDefaultFontStyle(bTitle ? TEXT("Bold") : TEXT("Regular"), Size);
+
+	// 打包后排查用：每种字号只打一次，避免每帧刷屏。
+	// 这条直接回答"文字看不见"是不是字体没进包 / 约定路径不存在导致的回退。
+	{
+		static TSet<int32> LoggedFontKeys;
+		const int32 FontKey = (bTitle ? 1000 : 0) + Size;
+		if (!LoggedFontKeys.Contains(FontKey))
+		{
+			LoggedFontKeys.Add(FontKey);
+			UE_LOG(LogCSUI, Log, TEXT("[CS|UI] 字体 %s 字号 %d：%s（约定路径 %s）"),
+				bTitle ? TEXT("标题") : TEXT("正文"),
+				Size,
+				Font ? TEXT("命中自定义字体") : TEXT("未找到，回退引擎默认字体"),
+				bTitle ? TitleFontPath : BodyFontPath);
+		}
+	}
 
 	if (bOutline)
 	{
@@ -473,4 +491,24 @@ void CS::UI::ApplySkinToTree(UWidgetTree* Tree)
 	// 打一行日志方便确认皮肤真的跑到了：看不到这行说明走的不是 WBP_MainMenu
 	UE_LOG(LogTemp, Log, TEXT("[CS|UI] 主菜单皮肤完成：文字 %d 个，按钮 %d 个（按钮下限 %.0fx%.0f）"),
 		TextCount, ButtonCount, MenuButtonMinWidth, MenuButtonMinHeight);
+}
+
+
+void CS::UI::LogRebuildResult(const TCHAR* WidgetName, UWidgetTree* Tree, bool bCppLayout)
+{
+	const bool bHasRoot = Tree && Tree->RootWidget != nullptr;
+	const TCHAR* const SafeName = WidgetName ? WidgetName : TEXT("?");
+
+	UE_LOG(LogCSUI, Log, TEXT("[CS|UI] %s 重建：C++布局=%s 根节点=%s"),
+		SafeName,
+		bCppLayout ? TEXT("是") : TEXT("否"),
+		bHasRoot ? TEXT("有") : TEXT("空"));
+
+	if (!bHasRoot)
+	{
+		UE_LOG(LogCSUI, Error,
+			TEXT("[CS|UI] %s 没有根节点，屏幕上会是空白。"
+				 "查 BuildFantasyLayout 是否中途 return，以及 WidgetTree 是否被清空。"),
+			SafeName);
+	}
 }

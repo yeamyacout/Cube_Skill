@@ -14,6 +14,14 @@ class USizeBox;
 class UOverlay;
 
 /**
+ * UI 诊断日志分类
+ *
+ * 为什么单独建一个：打包版默认不写日志，界面出问题时只能靠这几行判断
+ * "字体有没有命中 / 根节点有没有建起来"，用 LogTemp 会和引擎噪音混在一起。
+ */
+DECLARE_LOG_CATEGORY_EXTERN(LogCSUI, Log, All);
+
+/**
  * 奇幻风 UI 的公共样式与搭建件
  *
  * 为什么单独抽一个头文件：
@@ -85,4 +93,13 @@ namespace CS::UI
 
 	/** 遍历整棵树，统一文字与按钮样式（不改变结构，不影响已有绑定） */
 	void ApplySkinToTree(UWidgetTree* Tree);
+
+	/**
+	 * 记录一次界面重建的结果（打包后排查用）
+	 *
+	 * BuildFantasyLayout 一进来就把 RootWidget 置空，之后任何一步失败都是
+	 * "屏幕上什么都没有、日志里也什么都没有"。这行把两件事一次记下来：
+	 * 走的是 C++ 布局还是 WBP 自带布局、最后到底有没有根节点。
+	 */
+	void LogRebuildResult(const TCHAR* WidgetName, UWidgetTree* Tree, bool bCppLayout);
 }

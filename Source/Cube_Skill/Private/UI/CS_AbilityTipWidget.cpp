@@ -68,12 +68,15 @@ void UCS_AbilityTipWidget::SetAbility(UCS_CubeAbilityDataAsset* InAbility)
 
 TSharedRef<SWidget> UCS_AbilityTipWidget::RebuildWidget()
 {
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bBuiltCppLayout = bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime();
+	if (bBuiltCppLayout)
 	{
 		BuildFantasyLayout();
 	}
 
-	return Super::RebuildWidget();
+	TSharedRef<SWidget> Result = Super::RebuildWidget();
+	CS::UI::LogRebuildResult(TEXT("能力说明"), WidgetTree, bBuiltCppLayout);
+	return Result;
 }
 
 
