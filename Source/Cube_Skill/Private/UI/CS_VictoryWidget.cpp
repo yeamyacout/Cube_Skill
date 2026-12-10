@@ -217,7 +217,12 @@ void UCS_VictoryWidget::BuildDefaultLayout()
 	UBorder* DimBackground = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("DimBackground"));
 	// 比帮助界面更暗：胜利是"结束"语境，不该还看清身后发生了什么
 	DimBackground->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.72f));
-	RootOverlay->AddChildToOverlay(DimBackground);
+	if (UOverlaySlot* DimSlot = Cast<UOverlaySlot>(RootOverlay->AddChildToOverlay(DimBackground)))
+	{
+		// 默认左上对齐会缩成 0 大小，必须 Fill 才铺满
+		DimSlot->SetHorizontalAlignment(HAlign_Fill);
+		DimSlot->SetVerticalAlignment(VAlign_Fill);
+	}
 
 	// 固定尺寸的面板，避免文字长短导致面板忽大忽小
 	USizeBox* PanelSizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PanelSizeBox"));

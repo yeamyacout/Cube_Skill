@@ -164,8 +164,8 @@ void ACS_PlayerController::SetupInputComponent()
 		EnhancedInputComponent->BindAction(FlipForwardAction, ETriggerEvent::Started, this, &ACS_PlayerController::FlipForward);
 	}
 
-	// 调试键：G/H/J/B/L/U/I/O，开发期直接验证能力解锁 / Gem 显隐 / UI 旋转
-	// P 已经从调试键让给"帮助界面"，能力状态打印改到分号
+	// 调试键：Ctrl+G/H/J，开发期直接验证能力解锁
+	// 其余（B/L/U/I/O/;）已按需求移除，避免录制宣传片或正常游玩时误触
 	BindAbilityDebugKeys(InputComponent);
 
 	// ---------- 暂停键（ESC） ----------
@@ -369,7 +369,7 @@ UCS_AbilityCollectionComponent* ACS_PlayerController::GetAbilityCollection() con
 }
 
 
-// ==================== 调试键（G/H/J/B/L/U/I/O/;） ====================
+// ==================== 调试键（Ctrl+G/H/J） ====================
 
 void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponent)
 {
@@ -378,23 +378,27 @@ void ACS_PlayerController::BindAbilityDebugKeys(UInputComponent* InInputComponen
 		return;
 	}
 
-	// 调试键：G/H/J 解锁 1/2/3，B 全解锁，L 重置，U/I/O 预览旋转，分号打印状态
+	// 调试键：Ctrl+G / Ctrl+H / Ctrl+J 解锁 1/2/3
+	// Ctrl 的判定放在 HandleAbilityDebugKey 里（IsInputKeyDown）：
+	// FInputChord 定义在 Slate 模块，游戏模块不该为一个调试键去引 Slate 依赖。
 	// 注意：K 已被上面的"手动杀死玩家"占用，P 已被帮助界面占用，这两个键不能再碰
 	InInputComponent->BindKey(EKeys::G, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::H, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 	InInputComponent->BindKey(EKeys::J, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::B, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::L, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::U, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::I, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::O, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
-	InInputComponent->BindKey(EKeys::Semicolon, IE_Pressed, this, &ACS_PlayerController::HandleAbilityDebugKey);
 }
 
 
 void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
 {
-	// 右手区块：G/H/J 解锁单个槽，B 全解锁，L 重置；U/I/O 只转 UI，分号打印状态
+	// 必须按住 Ctrl（左右均可）才生效：裸按 G/H/J 不再触发，避免录制时误操作。
+	// 用 IsInputKeyDown 而不是 FInputChord，理由见 BindAbilityDebugKeys 的注释。
+	const bool bCtrlHeld = IsInputKeyDown(EKeys::LeftControl) || IsInputKeyDown(EKeys::RightControl);
+	if (!bCtrlHeld)
+	{
+		return;
+	}
+
+	// 只剩三个解锁键：Ctrl+G/H/J 对应槽 0/1/2
 	if (Key == EKeys::G)
 	{
 		DebugUnlockAbilitySlot(0);
@@ -406,30 +410,6 @@ void ACS_PlayerController::HandleAbilityDebugKey(FKey Key)
 	else if (Key == EKeys::J)
 	{
 		DebugUnlockAbilitySlot(2);
-	}
-	else if (Key == EKeys::B)
-	{
-		DebugUnlockAllAbilities();
-	}
-	else if (Key == EKeys::L)
-	{
-		DebugResetAbilities();
-	}
-	else if (Key == EKeys::U)
-	{
-		DebugPreviewAbilitySlot(0);
-	}
-	else if (Key == EKeys::I)
-	{
-		DebugPreviewAbilitySlot(1);
-	}
-	else if (Key == EKeys::O)
-	{
-		DebugPreviewAbilitySlot(2);
-	}
-	else if (Key == EKeys::Semicolon)
-	{
-		DebugPrintAbilityState();
 	}
 }
 
@@ -1009,6 +989,16 @@ void ACS_PlayerController::BeginPlay()
 	if (!IsLocalController())
 	{
 		return;
+	}
+
+	// 上一次切关时相机被淡到纯黑，这里负责淡回来；
+	// 不消费这个标记的话新关卡会一直黑着
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->ConsumePendingLevelFadeIn())
+		{
+			ClientSetCameraFade(false, FColor::Black, FVector2D(1.f, 0.f), 0.35f, false);
+		}
 	}
 
 	// 切出去（alt+tab / 点回编辑器）时自动暂停。
@@ -1816,6 +1806,12 @@ bool ACS_PlayerController::ShowVictoryUI(const FText& InMessage)
 	// 先设文案再入视口：纯 C++ 控件的布局是在 NativeConstruct（入视口时）搭的，
 	// 文案先存下来，Construct 里会一并应用
 	VictoryWidget->SetMessageText(InMessage);
+	// 通关即解锁「最终试炼」：胜利界面代表本作流程走完
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		GI->SetGameCleared(true);
+	}
+
 	VictoryWidget->AddToViewport(95);
 
 	// 和暂停菜单同一套输入模式：GameAndUI + 显示鼠标，

@@ -15,6 +15,7 @@
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/Engine.h"
+#include "Engine/SkeletalMesh.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInstanceDynamic.h"
@@ -293,6 +294,9 @@ void ACS_PlayerCharacter::BeginPlay()
 	{
 		SetHealthBarPercent(HealthComponent->GetHealthPercent());
 	}
+
+	// 第一人称看不到自己的头部：只藏本人视角，手臂和方块都不受影响
+	ApplyFirstPersonHeadHide();
 
 	// 翻转组件是在蓝图里 Add Component 加的，C++ 侧按类型取一次并缓存。
 	// 取不到不报错：说明这个角色没有方块翻转功能。
@@ -775,6 +779,132 @@ void ACS_PlayerCharacter::ResolveDisplayTarget()
 	UE_LOG(LogTemp, Warning,
 		TEXT("[CS_PlayerCharacter] 找不到显示朝向的部件：请在蓝图里指定 CubeDisplayMesh，"
 			 "或给目标组件加 Tag \"CubeDisplay\"。"));
+}
+
+
+// ==================== 第一人称显示 ====================
+
+namespace
+{
+	/**
+	 * 骨骼名里是否含这个关键字
+	 *
+	 * 必须卡在词首（名字开头，或前一个字符不是字母）：
+	 * 之前直接用 Contains("ear")，结果把 LeftForeArm 也匹配上了，小臂被一起藏掉。
+	 */
+	bool BoneNameHasKeyword(const FString& LowerBoneName, const TCHAR* Keyword)
+	{
+		const int32 KeywordLen = FCString::Strlen(Keyword);
+		int32 Pos = LowerBoneName.Find(Keyword, ESearchCase::IgnoreCase, ESearchDir::FromStart);
+		while (Pos != INDEX_NONE)
+		{
+			if (Pos == 0 || !FChar::IsAlpha(LowerBoneName[Pos - 1]))
+			{
+				return true;
+			}
+			Pos = LowerBoneName.Find(Keyword, ESearchCase::IgnoreCase, ESearchDir::FromStart, Pos + KeywordLen);
+		}
+		return false;
+	}
+}
+
+void ACS_PlayerCharacter::ApplyFirstPersonHeadHide()
+{
+	if (!bHideOwnHeadInFirstPerson || !IsLocallyControlled())
+	{
+		return;
+	}
+
+	// 身体可能挂在 GetMesh() 上，也可能是蓝图里另加的骨骼网格组件，所以全都过一遍
+	TArray<USkeletalMeshComponent*> MeshComps;
+	GetComponents<USkeletalMeshComponent>(MeshComps);
+
+	// 为什么只自动匹配到头 / 颈这一层：
+	// UE 的隐藏骨骼是把骨骼缩放写成 0，子骨骼会跟着塌掉，
+	// 填 spine 这类父骨骼会把两条手臂一起藏没，所以要保留手臂就只能藏到这里。
+	static const TCHAR* const HeadBoneKeywords[] = {
+		TEXT("head"), TEXT("neck"), TEXT("hair"), TEXT("eye"), TEXT("jaw"),
+		TEXT("face"), TEXT("visor"), TEXT("helmet"), TEXT("beard"), TEXT("teeth"), TEXT("tongue")
+	};
+
+	int32 HiddenBoneCount = 0;
+	TArray<FString> HiddenBoneNames;
+	FString MeshSummary;
+	USkeletalMeshComponent* FirstMeshWithAsset = nullptr;
+
+	for (USkeletalMeshComponent* MeshComp : MeshComps)
+	{
+		if (!IsValid(MeshComp))
+		{
+			continue;
+		}
+
+		const USkeletalMesh* MeshAsset = MeshComp->GetSkeletalMeshAsset();
+		MeshSummary += FString::Printf(TEXT("%s(%s) "),
+			*MeshComp->GetName(),
+			MeshAsset ? *MeshAsset->GetName() : TEXT("未挂网格"));
+
+		if (!MeshAsset)
+		{
+			continue;
+		}
+
+		if (!FirstMeshWithAsset)
+		{
+			FirstMeshWithAsset = MeshComp;
+		}
+
+		// 蓝图里指定了骨骼就只藏这些，不再自动猜
+		TArray<FName> BonesToHide = FirstPersonHiddenBones;
+
+		if (BonesToHide.Num() == 0)
+		{
+			TArray<FName> AllBones;
+			MeshComp->GetBoneNames(AllBones);
+
+			for (const FName& Bone : AllBones)
+			{
+				const FString LowerName = Bone.ToString().ToLower();
+				for (const TCHAR* Keyword : HeadBoneKeywords)
+				{
+					if (BoneNameHasKeyword(LowerName, Keyword))
+					{
+						BonesToHide.AddUnique(Bone);
+						break;
+					}
+				}
+			}
+		}
+
+		for (const FName& Bone : BonesToHide)
+		{
+			// 骨骼不存在时引擎内部会忽略，这里照样记下来，方便看出是不是名字填错了
+			MeshComp->HideBoneByName(Bone, EPhysBodyOp::PBO_None);
+			++HiddenBoneCount;
+			HiddenBoneNames.AddUnique(Bone.ToString());
+		}
+	}
+
+	if (HiddenBoneCount > 0)
+	{
+		UE_LOG(LogTemp, Log, TEXT("[第一人称] 已隐藏 %d 根头部骨骼：%s"),
+			HiddenBoneCount, *FString::Join(HiddenBoneNames, TEXT(", ")));
+		return;
+	}
+
+	// 一根都没匹配到：要么没挂骨骼网格，要么骨骼命名不带这些关键字
+	UE_LOG(LogTemp, Warning,
+		TEXT("[第一人称] 没有匹配到头 / 颈骨骼，未做隐藏。角色上的骨骼网格：%s"
+			 "（可以在 FirstPersonHiddenBones 里手填骨骼名）"),
+		MeshSummary.IsEmpty() ? TEXT("<无>") : *MeshSummary);
+
+	if (bHideWholeMeshIfNoBoneMatched && FirstMeshWithAsset)
+	{
+		// Owner No See：只对本人不可见，影子和别人的视角都保留
+		FirstMeshWithAsset->SetOwnerNoSee(true);
+		UE_LOG(LogTemp, Log, TEXT("[第一人称] 没匹配到骨骼，改为 %s 整只网格对本人隐藏"),
+			*FirstMeshWithAsset->GetName());
+	}
 }
 
 

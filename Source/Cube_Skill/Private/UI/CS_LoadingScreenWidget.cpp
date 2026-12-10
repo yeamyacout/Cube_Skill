@@ -3,6 +3,7 @@
 #include "UI/CS_LoadingScreenWidget.h"
 
 #include "Blueprint/WidgetTree.h"
+#include "Components/Border.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/ProgressBar.h"
@@ -38,9 +39,42 @@ void UCS_LoadingScreenWidget::NativeOnInitialized()
 
 TSharedRef<SWidget> UCS_LoadingScreenWidget::RebuildWidget()
 {
-	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	const bool bRuntime = WidgetTree && !IsDesignTime();
+
+	if (bRuntime && bUseCppFantasyLayout && !bLayoutBuilt)
 	{
 		BuildFantasyLayout();
+		UE_LOG(LogCSLoading, Log, TEXT("[加载] 使用 C++ 布局，背景纯黑"));
+	}
+	else if (bRuntime && !bLayoutBuilt && WidgetTree->RootWidget)
+	{
+		// WBP 自带布局时不重建，但必须保证它背后有一层纯黑：
+		// 否则加载界面只盖住中间那块，四周会透出切关前的场景。
+		UOverlay* Wrap = WidgetTree->ConstructWidget<UOverlay>(
+			UOverlay::StaticClass(), TEXT("LoadingBlackWrap"));
+
+		UBorder* Black = WidgetTree->ConstructWidget<UBorder>(
+			UBorder::StaticClass(), TEXT("LoadingBlackBg"));
+		Black->SetBrushColor(FLinearColor::Black);
+
+		// OverlaySlot 默认左上对齐、不铺满，必须显式 Fill 才是全屏黑底
+		if (UOverlaySlot* BlackSlot = Cast<UOverlaySlot>(Wrap->AddChildToOverlay(Black)))
+		{
+			BlackSlot->SetHorizontalAlignment(HAlign_Fill);
+			BlackSlot->SetVerticalAlignment(VAlign_Fill);
+		}
+
+		UWidget* OldRoot = WidgetTree->RootWidget;
+		OldRoot->RemoveFromParent();
+		if (UOverlaySlot* RootSlot = Cast<UOverlaySlot>(Wrap->AddChildToOverlay(OldRoot)))
+		{
+			RootSlot->SetHorizontalAlignment(HAlign_Fill);
+			RootSlot->SetVerticalAlignment(VAlign_Fill);
+		}
+		WidgetTree->RootWidget = Wrap;
+
+		bLayoutBuilt = true;
+		UE_LOG(LogCSLoading, Log, TEXT("[加载] 使用 WBP 布局，已补纯黑底"));
 	}
 
 	return Super::RebuildWidget();
@@ -72,8 +106,9 @@ void UCS_LoadingScreenWidget::BuildFantasyLayout()
 	bLayoutBuilt = true;
 	WidgetTree->RootWidget = nullptr;
 
-	// 加载界面是"全屏遮蔽"：压暗层直接接近不透明，盖住切关前的旧画面
-	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("LoadingRoot"), 0.985f);
+	// 加载界面是"全屏遮蔽"：背景纯黑，彻底盖住切关前的旧画面，
+	// 不再留 1.5% 的透明（那点透明度在暗场景里看不出，亮场景里会透出地形）
+	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("LoadingRoot"), 1.f);
 	if (!Root)
 	{
 		return;

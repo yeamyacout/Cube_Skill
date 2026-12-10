@@ -61,6 +61,9 @@ protected:
 	/** 需要校正尺寸的按钮（弱引用：控件树自己持有它们） */
 	TArray<TWeakObjectPtr<UButton>> MenuButtons;
 
+	/** 主菜单上的「最终试炼」按钮（StartButton_1）：没通关时隐藏 */
+	TWeakObjectPtr<UButton> TrialMenuButton;
+
 	/** 尺寸校正计时器 */
 	TSharedPtr<FActiveTimerHandle> SizeTimerHandle;
 

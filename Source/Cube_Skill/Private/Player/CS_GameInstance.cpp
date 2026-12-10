@@ -16,7 +16,9 @@
 #include "MoviePlayer.h"
 #include "Sound/SoundBase.h"
 #include "TimerManager.h"
+#include "Misc/ConfigCacheIni.h"
 #include "UI/CS_LoadingScreenWidget.h"
+
 #include "UObject/UObjectGlobals.h"
 #include "Widgets/Colors/SColorBlock.h"
 
@@ -483,6 +485,13 @@ void UCS_GameInstance::BeginLoadingScreen()
 	// ZOrder 取 100：HUD 用 0-9、菜单 10-19，加载界面必须盖在所有东西上面
 	LoadingWidget->AddToViewport(100);
 
+	// 相机直接淡到纯黑：这一步在渲染管线里生效，不依赖任何界面背景，
+	// 保证加载期间看到的永远是黑，而不是旧关卡残留的画面。
+	PC->ClientSetCameraFade(true, FColor::Black, FVector2D(0.f, 1.f), 0.f, false);
+
+	// 新关卡的 PlayerController 起来后用这个标记做淡入，否则会一直黑着
+	SetPendingLevelFadeIn(true);
+
 	// 预载期间旧关卡还在运行：不冻结输入的话，玩家能在"加载中"继续走动甚至攻击。
 	// 这里只关移动/视角，不去动 GameViewportClient 的输入模式——
 	// 那个全局标记一旦改错就会影响下一个关卡（见 CS_PlayerController::OnPossess 的注释）。
@@ -490,6 +499,78 @@ void UCS_GameInstance::BeginLoadingScreen()
 	PC->SetIgnoreLookInput(true);
 
 	UE_LOG(LogCSLoadingFlow, Log, TEXT("[加载] 加载界面已显示（显示名：%s）"), *DisplayKey);
+}
+
+
+bool UCS_GameInstance::IsGameCleared() const
+{
+	// 懒加载：只有真的要用（主菜单判断入口）时才读一次 ini
+	if (!bGameClearedLoaded)
+	{
+		bGameClearedLoaded = true;
+		bGameCleared = GConfig
+			? GConfig->GetBoolOrDefault(TEXT("CSProgress"), TEXT("bGameCleared"), false, GGameUserSettingsIni)
+			: false;
+	}
+
+	return bGameCleared;
+}
+
+void UCS_GameInstance::SetGameCleared(bool bCleared)
+{
+	bGameClearedLoaded = true;
+
+	if (bGameCleared == bCleared)
+	{
+		return;
+	}
+
+	bGameCleared = bCleared;
+
+	// 写 GameUserSettings.ini（打包后也在 Saved 下可写），重启游戏仍然记得
+	if (GConfig)
+	{
+		GConfig->SetBool(TEXT("CSProgress"), TEXT("bGameCleared"), bCleared, GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+
+	UE_LOG(LogCSLoadingFlow, Log, TEXT("[进度] 通关标记 -> %s"),
+		bCleared ? TEXT("已通关") : TEXT("未通关"));
+}
+
+
+bool UCS_GameInstance::IsTrialUnlocked() const
+{
+	if (!bTrialUnlockedLoaded)
+	{
+		bTrialUnlockedLoaded = true;
+		bTrialUnlocked = GConfig
+			? GConfig->GetBoolOrDefault(TEXT("CSProgress"), TEXT("bTrialUnlocked"), false, GGameUserSettingsIni)
+			: false;
+	}
+
+	return bTrialUnlocked;
+}
+
+void UCS_GameInstance::SetTrialUnlocked(bool bUnlocked)
+{
+	bTrialUnlockedLoaded = true;
+
+	if (bTrialUnlocked == bUnlocked)
+	{
+		return;
+	}
+
+	bTrialUnlocked = bUnlocked;
+
+	if (GConfig)
+	{
+		GConfig->SetBool(TEXT("CSProgress"), TEXT("bTrialUnlocked"), bUnlocked, GGameUserSettingsIni);
+		GConfig->Flush(false, GGameUserSettingsIni);
+	}
+
+	UE_LOG(LogCSLoadingFlow, Log, TEXT("[进度] 最终试炼解锁 -> %s"),
+		bUnlocked ? TEXT("已解锁") : TEXT("未解锁"));
 }
 
 

@@ -21,6 +21,28 @@
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSMainMenu, Log, All);
 
+namespace
+{
+	/** Child 是否在 Parent 的子树里（用来确认拖拽热区没有把按钮包进去） */
+	bool IsDescendantOf(const UWidget* Child, const UWidget* Parent)
+	{
+		if (!Child || !Parent)
+		{
+			return false;
+		}
+
+		for (const UWidget* Current = Child->GetParent(); Current; Current = Current->GetParent())
+		{
+			if (Current == Parent)
+			{
+				return true;
+			}
+		}
+
+		return false;
+	}
+}
+
 void UCS_MainMenuWidget::NativeOnInitialized()
 {
 	Super::NativeOnInitialized();
@@ -69,6 +91,52 @@ void UCS_MainMenuWidget::NativeOnInitialized()
 			if (UButton* TrialButton = Cast<UButton>(WidgetTree->FindWidget(TEXT("StartButton_1"))))
 			{
 				MenuButtons.Add(TrialButton);
+				TrialMenuButton = TrialButton;
+			}
+		}
+
+		// 「最终试炼」按钮只有在"从地图3光圈进过一次试炼"之后才出现：
+		// 首次通关后走光圈 → 解锁；之后主菜单就能直接进，不用再跑一遍流程。
+		if (UButton* TrialButton = TrialMenuButton.Get())
+		{
+			const UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+			const bool bUnlocked = GI && GI->IsTrialUnlocked();
+
+			TrialButton->SetVisibility(bUnlocked
+				? ESlateVisibility::Visible
+				: ESlateVisibility::Collapsed);
+
+			UE_LOG(LogCSMainMenu, Log, TEXT("[主菜单] 最终试炼按钮：%s"),
+				bUnlocked ? TEXT("已解锁，显示") : TEXT("未走过光圈，隐藏"));
+		}
+
+		// 拖拽热区只是一块"标记范围"的视觉控件，本身不该吃鼠标事件：
+		// 它一旦参与命中，盖在下面的按钮 / 文字 UI 就永远点不到。
+		// 设成 HitTestInvisible = 自己和子级都不参与命中，点击会穿透到下层。
+		// 前提是它没把按钮包进子树，否则按钮也会一起失效。
+		if (IsValid(DragArea))
+		{
+			bool bDragAreaContainsButton = false;
+			for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+			{
+				if (IsDescendantOf(WeakButton.Get(), DragArea))
+				{
+					bDragAreaContainsButton = true;
+					break;
+				}
+			}
+
+			if (bDragAreaContainsButton)
+			{
+				UE_LOG(LogCSMainMenu, Warning,
+					TEXT("[主菜单] 拖拽热区 %s 包住了按钮，不能改成点击穿透，请检查 WBP 层级"),
+					*DragArea->GetName());
+			}
+			else
+			{
+				DragArea->SetVisibility(ESlateVisibility::HitTestInvisible);
+				UE_LOG(LogCSMainMenu, Log, TEXT("[主菜单] 拖拽热区 %s 已改为点击穿透"),
+					*DragArea->GetName());
 			}
 		}
 	}
@@ -110,6 +178,8 @@ void UCS_MainMenuWidget::AddMenuTitle()
 	Title->SetFont(CS::UI::MakeFont(96, /*bTitle=*/true, /*bOutline=*/true));
 	Title->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
 	Title->SetJustification(ETextJustify::Center);
+	// 标题只是美术字，不参与命中，避免刚好挡住下面的点击
+	Title->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
 
 	if (UCanvasPanel* Canvas = Cast<UCanvasPanel>(RootPanel))
 	{
@@ -139,23 +209,41 @@ EActiveTimerReturnType UCS_MainMenuWidget::HandleEnsureButtonSize(double InCurre
 	++SizeAttempts;
 
 	// 目标尺寸（设计单位）：和 CS_UIFantasy 里的下限保持一致
-	const FVector2D TargetSize(640.0, 150.0);
+	const FVector2D TargetSize(640.0, 140.0);
 
 	// 第一阶段：先把按钮的槽位尺寸改成目标大小。
 	// 这一步是"布局层面"的放大，字是重新排版出来的，不会糊；
 	// 渲染缩放只是最后兜底，能不用就不用。
 	if (!bLayoutForced)
 	{
+		// 等根布局真正排出尺寸再动坐标：第一帧几何可能全是 0，
+		// 拿它做排序/换算会把按钮顺序搞乱
+		const FGeometry& RootGeometry = GetCachedGeometry();
+		if (RootGeometry.GetLocalSize().X <= 1.0)
+		{
+			return EActiveTimerReturnType::Continue;
+		}
+
 		bLayoutForced = true;
 
-		for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+		// 固定顺序：开始游戏 → 最终试炼 → 退出游戏。
+		// 绝对不能按"当前 Y 排序"：第一帧几何不稳定时排序结果会变，
+		// 表现就是开始/退出两个按钮的功能对调（之前踩过）。
+		TArray<UButton*> OrderedButtons;
+		auto AddIfVisible = [&OrderedButtons](UButton* InButton)
 		{
-			UButton* Button = WeakButton.Get();
-			if (!IsValid(Button))
+			if (IsValid(InButton) && InButton->GetVisibility() != ESlateVisibility::Collapsed)
 			{
-				continue;
+				OrderedButtons.Add(InButton);
 			}
+		};
+		AddIfVisible(StartButton);
+		AddIfVisible(TrialMenuButton.Get());
+		AddIfVisible(QuitButton);
 
+		// 尺寸：画布槽统一到目标大小；竖排槽放开高度并留间距
+		for (UButton* Button : OrderedButtons)
+		{
 			if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(Button->Slot))
 			{
 				CanvasSlot->SetAutoSize(false);
@@ -163,8 +251,57 @@ EActiveTimerReturnType UCS_MainMenuWidget::HandleEnsureButtonSize(double InCurre
 			}
 			else if (UVerticalBoxSlot* VerticalSlot = Cast<UVerticalBoxSlot>(Button->Slot))
 			{
-				// 竖排里让它按内容尺寸排，配合前面抬高的字号/内边距
 				VerticalSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+				VerticalSlot->SetPadding(FMargin(0.f, 24.f));
+			}
+		}
+
+		// 只有全部是画布槽时才接管坐标；混排就交给各自的槽位
+		bool bAllCanvas = OrderedButtons.Num() > 0;
+		for (UButton* Button : OrderedButtons)
+		{
+			if (!Cast<UCanvasPanelSlot>(Button->Slot))
+			{
+				bAllCanvas = false;
+				break;
+			}
+		}
+
+		if (bAllCanvas)
+		{
+			const double RootLocalWidth = RootGeometry.GetLocalSize().X;
+			const double ScreenPerLocal = RootGeometry.GetAbsoluteSize().X / RootLocalWidth;
+			const double RootCenterX = RootGeometry.GetAbsolutePosition().X
+				+ RootGeometry.GetAbsoluteSize().X * 0.5;
+
+			// 横向保留各自原来的中心：右侧有方块展示，整列硬居中会压到方块
+			TArray<double> Offsets;
+			Offsets.Reserve(OrderedButtons.Num());
+			for (UButton* Button : OrderedButtons)
+			{
+				const FGeometry& ButtonGeometry = Button->GetCachedGeometry();
+				const double ButtonCenterX = ButtonGeometry.GetAbsolutePosition().X
+					+ ButtonGeometry.GetAbsoluteSize().X * 0.5;
+
+				Offsets.Add((ButtonCenterX - RootCenterX)
+					/ FMath::Max(ScreenPerLocal, KINDA_SMALL_NUMBER));
+			}
+
+			constexpr double ButtonGap = 36.0;
+			const double HalfCount = (OrderedButtons.Num() - 1) * 0.5;
+
+			for (int32 Index = 0; Index < OrderedButtons.Num(); ++Index)
+			{
+				if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(OrderedButtons[Index]->Slot))
+				{
+					CanvasSlot->SetAnchors(FAnchors(0.5f, 0.5f));
+					CanvasSlot->SetAlignment(FVector2D(0.5, 0.5));
+					CanvasSlot->SetPosition(FVector2D(
+						Offsets[Index],
+						(Index - HalfCount) * (TargetSize.Y + ButtonGap)));
+					CanvasSlot->SetSize(TargetSize);
+					CanvasSlot->SetAutoSize(false);
+				}
 			}
 		}
 
@@ -284,6 +421,17 @@ FReply UCS_MainMenuWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, 
 	}
 
 	const FVector2f ScreenPos = InMouseEvent.GetScreenSpacePosition();
+
+	// 落点在按钮上就不要开始拖拽：按钮自己会处理这次点击，
+	// 这里再抢会把"点按钮"变成"拖方块"。
+	for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+	{
+		const UButton* Button = WeakButton.Get();
+		if (IsValid(Button) && Button->GetCachedGeometry().IsUnderLocation(ScreenPos))
+		{
+			return FReply::Unhandled();
+		}
+	}
 
 	// 只在按下这一刻判断一次是否在热区内。
 	// 不能在拖拽过程中每帧判断：鼠标拖出热区后 OnMouseMove 依然会被送到本控件
