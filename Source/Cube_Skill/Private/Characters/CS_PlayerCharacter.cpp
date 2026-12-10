@@ -18,6 +18,7 @@
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInterface.h"
+#include "NiagaraComponent.h"
 #include "TimerManager.h"
 
 namespace
@@ -932,6 +933,10 @@ void ACS_PlayerCharacter::RefreshAbilityGems()
 
 	// 可见性定了，再把亮度按"选中 / 已解锁 / 未解锁"刷一遍
 	RefreshAbilityVisualColors();
+
+	// 选中变化 / 解锁 / 重置 / 读档恢复最终都会走到这里，
+	// 所以特效开关只挂这一个调用点就能覆盖全部路径。
+	RefreshAbilityGemFX();
 }
 
 
@@ -1110,6 +1115,153 @@ void ACS_PlayerCharacter::RefreshAbilityVisualColors()
 			UE_LOG(LogTemp, Log,
 				TEXT("[CS_PlayerCharacter] %s 亮度参数=%s（配置=%s 没找到，已自动匹配）"),
 				*Gem->GetName(), *ResolvedParam.ToString(), *GemBrightnessParam.ToString());
+		}
+	}
+}
+
+
+// ==================== 宝石粒子特效开关（只有选中那颗才播） ====================
+
+void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
+{
+	if (AbilitySlotGemFXComps.Num() != 3)
+	{
+		AbilitySlotGemFXComps.SetNum(3);
+	}
+
+	// 三格都填好了就不用扫
+	bool bNeedScan = false;
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		if (!IsValid(AbilitySlotGemFXComps[Index]))
+		{
+			bNeedScan = true;
+			break;
+		}
+	}
+
+	if (!bNeedScan)
+	{
+		return;
+	}
+
+	// 每颗宝石认两种名字：解析出来的那个，以及它带 "1" 的复制体。
+	// 蓝图里复制组件会自动加后缀，而本工程两套 Gem 同时存在
+	// （FireGem / FireGem1），特效挂在哪一套下面都得能认出来。
+	static const TCHAR* const DefaultGemNames[3] =
+	{
+		TEXT("FireGem"),
+		TEXT("ThunderGem"),
+		TEXT("NatureGem")
+	};
+
+	TArray<FString> SlotParents;
+	SlotParents.Reserve(6);
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		const UMeshComponent* Gem = AbilitySlotGems.IsValidIndex(Index) ? AbilitySlotGems[Index].Get() : nullptr;
+		const FString Base = IsValid(Gem) ? Gem->GetName() : FString(DefaultGemNames[Index]);
+		SlotParents.Add(Base);
+		SlotParents.Add(Base + TEXT("1"));
+	}
+
+	TArray<UNiagaraComponent*> NiagaraComps;
+	GetComponents<UNiagaraComponent>(NiagaraComps);
+
+	for (UNiagaraComponent* FXComp : NiagaraComps)
+	{
+		if (!IsValid(FXComp))
+		{
+			continue;
+		}
+
+		// 已经归到某一格的组件别再被抢走
+		bool bAlreadyOwned = false;
+		for (const TObjectPtr<UNiagaraComponent>& Owned : AbilitySlotGemFXComps)
+		{
+			if (Owned.Get() == FXComp)
+			{
+				bAlreadyOwned = true;
+				break;
+			}
+		}
+		if (bAlreadyOwned)
+		{
+			continue;
+		}
+
+		// 顺着挂载链往上找：先撞到哪颗宝石，就归到哪一格
+		for (int32 Index = 0; Index < 3; ++Index)
+		{
+			if (IsValid(AbilitySlotGemFXComps[Index]))
+			{
+				continue;
+			}
+
+			const FString& NameA = SlotParents[Index * 2];
+			const FString& NameB = SlotParents[Index * 2 + 1];
+
+			bool bMatched = false;
+			for (USceneComponent* Parent = FXComp->GetAttachParent(); Parent; Parent = Parent->GetAttachParent())
+			{
+				const FString ParentName = Parent->GetName();
+				if (ParentName.Equals(NameA, ESearchCase::IgnoreCase)
+					|| ParentName.Equals(NameB, ESearchCase::IgnoreCase))
+				{
+					bMatched = true;
+					break;
+				}
+			}
+
+			if (bMatched)
+			{
+				AbilitySlotGemFXComps[Index] = FXComp;
+				break;
+			}
+		}
+	}
+}
+
+
+void ACS_PlayerCharacter::RefreshAbilityGemFX()
+{
+	const UCS_AbilityCollectionComponent* Collection = FindComponentByClass<UCS_AbilityCollectionComponent>();
+
+	// 没有能力组件就不知道选中态：保持原样，不擅自开关
+	if (!Collection)
+	{
+		return;
+	}
+
+	ResolveAbilityGemFXComps();
+
+	const int32 SelectedIndex = Collection->GetSelectedSlotIndex();
+
+	for (int32 Index = 0; Index < 3; ++Index)
+	{
+		UNiagaraComponent* FXComp = AbilitySlotGemFXComps.IsValidIndex(Index)
+			? AbilitySlotGemFXComps[Index].Get()
+			: nullptr;
+		if (!IsValid(FXComp))
+		{
+			continue;
+		}
+
+		// 只开当前选中那一颗；选中态是 -1（基础白方块）时三颗全关
+		const bool bShouldPlay = Collection->IsSlotUnlocked(Index) && SelectedIndex == Index;
+
+		if (bShouldPlay)
+		{
+			if (!FXComp->IsActive())
+			{
+				// bReset=true：每次切回来都从头播，连按 1/2/3 不残留上一次的进度
+				FXComp->Activate(/*bReset=*/ true);
+			}
+		}
+		else if (FXComp->IsActive())
+		{
+			// Deactivate 而不是 DeactivateImmediate：让已喷出的粒子散完，是"渐渐熄"
+			FXComp->Deactivate();
 		}
 	}
 }
