@@ -16,6 +16,7 @@ class UCS_CubeRotationComponent;
 class UCS_AbilityCollectionComponent;
 class UCS_CubeAbilityDataAsset;
 class UCS_ScreenEffectComponent;
+class UNiagaraComponent;
 
 UCLASS()
 class CUBE_SKILL_API ACS_PlayerCharacter : public ACS_BaseCharacter
@@ -220,6 +221,22 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Glow")
 	void RefreshAbilityVisualColors();
 
+	// ---------- 宝石粒子特效（只有选中那颗才播） ----------
+
+	/**
+	 * 三颗宝石的粒子特效组件（索引 0/1/2 = 火 / 雷 / 自然）
+	 *
+	 * 特效组件本身是在蓝图里挂在宝石下面的，这里只负责开关，不创建任何组件。
+	 * 留空的格子会自动到对应宝石的子级里找（兼容 FireGem 与 FireGem1 两种命名），
+	 * 所以正常不需要手工填；只有自动找错了才用这里覆盖。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Ability|GemFX")
+	TArray<TObjectPtr<UNiagaraComponent>> AbilitySlotGemFXComps;
+
+	/** 按当前选中能力开关三颗宝石的特效（蓝图也能手动调） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Ability|GemFX")
+	void RefreshAbilityGemFX();
+
 	/**
 	 * 调试：把角色上所有网格体、它们的材质槽和暴露出来的参数名打到 Output Log
 	 *
@@ -275,6 +292,11 @@ private:
 
 	/** 没手动指定时按 Tag / 名字自动找发光网格体 */
 	void ResolveAbilityGlowMesh();
+
+	// ---------- 宝石特效状态 ----------
+
+	/** 把还没指定的宝石特效组件补齐（去宝石子级里找 Niagara 组件） */
+	void ResolveAbilityGemFXComps();
 
 	/** 起播一次转向；bInstant 或时长为 0 时直接到位 */
 	void StartAbilityTurn(float TargetYaw, bool bInstant);
