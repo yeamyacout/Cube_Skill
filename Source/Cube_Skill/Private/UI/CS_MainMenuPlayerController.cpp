@@ -5,6 +5,7 @@
 #include "EngineUtils.h"   // TActorIterator
 #include "GameFramework/Actor.h"
 #include "Kismet/GameplayStatics.h"
+#include "Player/CS_GameInstance.h"
 #include "UI/CS_MainMenuCube.h"
 #include "UI/CS_MainMenuWidget.h"
 
@@ -20,6 +21,15 @@ ACS_MainMenuPlayerController::ACS_MainMenuPlayerController()
 void ACS_MainMenuPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
+
+	// 加载界面把相机淡黑了，主菜单起来后淡回来
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
+		if (GI->ConsumePendingLevelFadeIn())
+		{
+			ClientSetCameraFade(false, FColor::Black, FVector2D(1.f, 0.f), 0.35f, false);
+		}
+	}
 
 	// 顺序很重要：
 	//   1) 先把镜头对准，否则后面几帧会闪一下黑屏

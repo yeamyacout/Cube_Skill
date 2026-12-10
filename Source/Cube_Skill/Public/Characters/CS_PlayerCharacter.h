@@ -297,6 +297,35 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|Ability|Glow")
 	void DebugPrintMaterialComponents();
 
+	// ---------- 第一人称显示 ----------
+
+	/**
+	 * 第一人称下不显示自己的头部（骨骼网格）
+	 *
+	 * 只改本人看到的画面：隐藏骨骼 = 把骨骼缩放写 0，碰撞、动画、游戏逻辑都不动。
+	 * 被藏掉的那部分不投影，身体其余部分（手臂、腿、影子）照旧。
+	 * 关闭这个开关就是在蓝图里把"第一人称隐藏自身头部"取消勾选。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirstPerson", meta = (DisplayName = "第一人称隐藏自身头部"))
+	bool bHideOwnHeadInFirstPerson = true;
+
+	/**
+	 * 要隐藏的骨骼名；留空 = 自动按 head / neck / hair / eye 等关键字找。
+	 *
+	 * 注意 UE 隐藏骨骼的实现是把骨骼缩放写成 0，子骨骼会一起塌掉：
+	 * 填 spine 这类父骨骼会连手臂一起消失，所以默认只藏到头 / 颈这一层。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirstPerson", meta = (DisplayName = "第一人称隐藏骨骼"))
+	TArray<FName> FirstPersonHiddenBones;
+
+	/** 一个骨骼都没匹配到时的兜底：整只网格只对本人隐藏（影子保留，联机时别人仍能看到你） */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|FirstPerson", meta = (DisplayName = "没找到骨骼时整只隐藏"))
+	bool bHideWholeMeshIfNoBoneMatched = false;
+
+	/** 第一人称隐藏自身头部：按名字匹配骨骼并隐藏。只在本地控制的角色上生效 */
+	UFUNCTION(BlueprintCallable, Category = "CS|FirstPerson")
+	void ApplyFirstPersonHeadHide();
+
 protected:
 	/** 新能力解锁：把对应 Gem 打开 */
 	UFUNCTION()

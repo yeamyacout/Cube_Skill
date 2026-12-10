@@ -9,6 +9,7 @@
 #include "Components/CanvasPanelSlot.h"
 #include "Components/ContentWidget.h"
 #include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
 #include "Components/PanelWidget.h"
 #include "Components/SizeBox.h"
 #include "Components/TextBlock.h"
@@ -25,24 +26,27 @@ namespace
 
 	/** 主菜单按钮的下限尺寸：字号变大后按钮必须跟着撑开，否则文字会溢出 */
 	constexpr float MenuButtonMinWidth = 640.f;
-	constexpr float MenuButtonMinHeight = 150.f;
+	constexpr float MenuButtonMinHeight = 140.f;
 
 	/**
-	 * 递归找按钮里的第一段文字
+	 * 递归给按钮里的所有文字统一字体/颜色
 	 *
-	 * WBP 里的常见结构是 Button → SizeBox/Overlay → TextBlock，
-	 * 只判断 Button->GetContent() 会漏掉，导致"改了字号但屏幕上没变化"。
+	 * WBP 的按钮文字可能嵌在 Border/Overlay 里，而且个别按钮（例如「最终试炼」）
+	 * 在蓝图里单独染过色；只改第一段会漏掉，表现就是按钮排里夹着一个异色字。
 	 */
-	UTextBlock* FindLabelText(UWidget* Root)
+	void SkinLabelTexts(UWidget* Root, int32 FontSize)
 	{
 		if (!Root)
 		{
-			return nullptr;
+			return;
 		}
 
 		if (UTextBlock* Text = Cast<UTextBlock>(Root))
 		{
-			return Text;
+			Text->SetFont(CS::UI::MakeFont(FontSize, /*bTitle=*/false, /*bOutline=*/true));
+			Text->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
+			Text->SetJustification(ETextJustify::Center);
+			return;
 		}
 
 		if (UPanelWidget* Panel = Cast<UPanelWidget>(Root))
@@ -50,20 +54,15 @@ namespace
 			const int32 Count = Panel->GetChildrenCount();
 			for (int32 Index = 0; Index < Count; ++Index)
 			{
-				if (UTextBlock* Text = FindLabelText(Panel->GetChildAt(Index)))
-				{
-					return Text;
-				}
+				SkinLabelTexts(Panel->GetChildAt(Index), FontSize);
 			}
-			return nullptr;
+			return;
 		}
 
 		if (UContentWidget* Content = Cast<UContentWidget>(Root))
 		{
-			return FindLabelText(Content->GetContent());
+			SkinLabelTexts(Content->GetContent(), FontSize);
 		}
-
-		return nullptr;
 	}
 
 	/** 把按钮内部所有 SizeBox 的固定尺寸抬到下限，按钮才会真的变高变宽 */
@@ -184,7 +183,14 @@ UOverlay* CS::UI::MakeModalRoot(UWidgetTree* Tree, FName Name, float DimOpacity)
 	UBorder* Dim = Tree->ConstructWidget<UBorder>(UBorder::StaticClass(),
 		FName(*(Name.ToString() + TEXT("_Dim"))));
 	Dim->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, DimOpacity));
-	Root->AddChildToOverlay(Dim);
+
+	// 关键：OverlaySlot 默认是左上对齐，不铺满。压暗层必须显式 Fill，
+	// 否则它只有内容大小（这里是 0），屏幕上根本看不见——之前的"背景不黑"就是这个原因。
+	if (UOverlaySlot* DimSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(Dim)))
+	{
+		DimSlot->SetHorizontalAlignment(HAlign_Fill);
+		DimSlot->SetVerticalAlignment(VAlign_Fill);
+	}
 
 	return Root;
 }
@@ -374,12 +380,7 @@ void CS::UI::SkinButton(UButton* Button)
 
 	// 文字可能嵌在几层容器之下（Button → SizeBox → TextBlock），要递归找，
 	// 只判断 GetContent() 会漏掉，表现就是"改了字号但屏幕上一模一样"。
-	if (UTextBlock* Label = FindLabelText(Button))
-	{
-		Label->SetFont(MakeFont(40, /*bTitle=*/false, /*bOutline=*/true));
-		Label->SetColorAndOpacity(FSlateColor(Gold()));
-		Label->SetJustification(ETextJustify::Center);
-	}
+	SkinLabelTexts(Button, 40);
 
 	if (UButtonSlot* LabelSlot = Cast<UButtonSlot>(Button->Slot))
 	{

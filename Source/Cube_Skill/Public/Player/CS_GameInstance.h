@@ -48,7 +48,7 @@ struct FCSSavedPlayerState
  * 快照里的一个能力槽位
  *
  * 为什么不用单个 TObjectPtr 就完事：
- *   调试键（G/H/J/B）在没配资产时会用 UCS_CubeAbilityDataAsset::CreateDefaultAbility
+ *   调试键（Ctrl+G/H/J）在没配资产时会用 UCS_CubeAbilityDataAsset::CreateDefaultAbility
  *   现场 NewObject 一个临时资产，它的 Outer 是玩家控制器。切关时控制器被销毁，
  *   这个对象随之变成垃圾、指针被 GC 置空——如果快照只存指针，
  *   玩家辛苦解锁的能力就这么"凭空消失"了（这个坑已经踩过一次）。
@@ -472,10 +472,49 @@ public:
 	 */
 	UFUNCTION(BlueprintPure, Category = "CS|Help")
 	bool ConsumePendingHelpPopup() { const bool bWas = bPendingHelpPopup; bPendingHelpPopup = false; return bWas; }
-
 	/** 标记"进关后自动弹一次帮助"（主菜单点开始游戏时设置） */
 	UFUNCTION(BlueprintCallable, Category = "CS|Help")
 	void SetPendingHelpPopup(bool bPending) { bPendingHelpPopup = bPending; }
+
+	/**
+	 * 进关卡后是否需要从黑屏淡入（读一次就清掉）
+	 *
+	 * 加载开始时把相机淡到纯黑，新关卡的 PlayerController 起来后消费这个标记做淡入。
+	 * 为什么不用界面背景压黑：UMG 只保证"界面上有黑色"，不保证场景一定被盖住；
+	 * 相机淡出是渲染管线里的，必然全屏生效。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Loading")
+	bool ConsumePendingLevelFadeIn() { const bool bWas = bPendingLevelFadeIn; bPendingLevelFadeIn = false; return bWas; }
+
+	/** 标记"下一个关卡需要淡入"（BeginLoadingScreen 调用） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Loading")
+	void SetPendingLevelFadeIn(bool bPending) { bPendingLevelFadeIn = bPending; }
+
+	/**
+	 * 是否已经通关过（用于解锁主菜单的「最终试炼」）
+	 *
+	 * 放在 GameInstance 上：切关、重开主菜单都能读到同一份状态；
+	 * 落盘位置是 GameUserSettings.ini，重启游戏后依然记得。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Progress")
+	bool IsGameCleared() const;
+
+	/** 打完最终 BOSS、弹出胜利界面时置位（写穿到配置） */
+	UFUNCTION(BlueprintCallable, Category = "CS|Progress")
+	void SetGameCleared(bool bCleared);
+
+	/**
+	 * 是否已经通过地图3的出口光圈进过最终试炼
+	 *
+	 * 只有走过一次光圈，主菜单的「最终试炼」按钮才会出现；
+	 * 同样落盘，重启后仍然显示。
+	 */
+	UFUNCTION(BlueprintPure, Category = "CS|Progress")
+	bool IsTrialUnlocked() const;
+
+	/** 光圈把玩家送进试炼关时置位 */
+	UFUNCTION(BlueprintCallable, Category = "CS|Progress")
+	void SetTrialUnlocked(bool bUnlocked);
 
 	/**
 	 * 淡出 -> 切关卡 -> 淡入
@@ -580,6 +619,21 @@ protected:
 
 	/** 进关卡后是否自动弹出一次帮助界面（主菜单点「开始游戏」时置位） */
 	bool bPendingHelpPopup = false;
+
+	/** 新关卡起来后是否需要从黑屏淡入（加载开始时置位） */
+	bool bPendingLevelFadeIn = false;
+
+	/** 是否通关过（解锁最终试炼）；查询时懒加载，所以是可变的 */
+	mutable bool bGameCleared = false;
+
+	/** 是否已经从配置里读过通关标记（懒加载，避免每次查询都读 ini） */
+	mutable bool bGameClearedLoaded = false;
+
+	/** 是否通过光圈进过最终试炼（决定主菜单按钮显隐） */
+	mutable bool bTrialUnlocked = false;
+
+	/** 试炼解锁标记是否已经从配置读过 */
+	mutable bool bTrialUnlockedLoaded = false;
 
 	/** 已被永久击杀的敌人类（死亡复活时不再刷新） */
 	UPROPERTY()

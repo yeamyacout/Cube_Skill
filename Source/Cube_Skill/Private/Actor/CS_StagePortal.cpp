@@ -486,8 +486,29 @@ void ACS_StagePortal::HandlePlayerEnter(UPrimitiveComponent* OverlappedComponent
 		return;
 	}
 
-	// 最后一关：进入后不做任何事
-	if (NextLevelName.IsEmpty())
+	// 地图3（L_CursedPlateau3）出口光圈 = 「最终试炼」入口：
+	// 只有通关过（胜利界面弹过并落盘）才放行，未通关时原地不动，
+	// 避免玩家在没打完流程前提前摸到试炼关。
+	UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>();
+	const FString MapName = GetWorld() ? GetWorld()->GetMapName() : FString();
+	const bool bFinalTrialPortal = MapName.Contains(TEXT("CursedPlateau3"));
+
+	if (bFinalTrialPortal && (!GI || !GI->IsGameCleared()))
+	{
+		UE_LOG(LogTemp, Log,
+			TEXT("[最终试炼] 光圈未生效：尚未通关（地图 %s）"), *MapName);
+		return;
+	}
+
+	// 地图3 的光圈没配下一关时，默认就指向最终试炼关
+	FString TravelTarget = NextLevelName;
+	if (bFinalTrialPortal && TravelTarget.IsEmpty())
+	{
+		TravelTarget = TEXT("TestMap");
+	}
+
+	// 其余关卡的光圈没配目标 = 已经是最后一关，保持原地
+	if (TravelTarget.IsEmpty())
 	{
 		UE_LOG(LogTemp, Log, TEXT("[关卡出口] 玩家进入光圈，但未设置下一关，保持原地"));
 		return;
@@ -496,7 +517,7 @@ void ACS_StagePortal::HandlePlayerEnter(UPrimitiveComponent* OverlappedComponent
 	bTravelled = true;
 
 	// 保存玩家状态，跨关卡延续
-	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	if (GI)
 	{
 		FCSSavedPlayerState State;
 
@@ -514,12 +535,18 @@ void ACS_StagePortal::HandlePlayerEnter(UPrimitiveComponent* OverlappedComponent
 		// Boss 检查点的坐标上——而那坐标在新关里往往悬在半空或地图外。
 		GI->ClearCheckpoint();
 
-		GI->TravelToLevelWithFade(NextLevelName);
+		// 只有"从光圈进过试炼"才解锁主菜单的入口按钮
+		if (bFinalTrialPortal)
+		{
+			GI->SetTrialUnlocked(true);
+		}
+
+		GI->TravelToLevelWithFade(TravelTarget);
 	}
 	else
 	{
 		// GameInstance 没配置成 CS_GameInstance 时的兜底：直接切关
 		UE_LOG(LogTemp, Warning, TEXT("[关卡出口] 找不到 CS_GameInstance，直接切关（玩家状态不会保留）"));
-		UGameplayStatics::OpenLevel(this, FName(*NextLevelName));
+		UGameplayStatics::OpenLevel(this, FName(*TravelTarget));
 	}
 }

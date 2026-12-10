@@ -275,7 +275,12 @@ void UCS_HelpWidget::BuildDefaultLayout()
 	UBorder* DimBackground = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("DimBackground"));
 	// 压暗而不是全黑：帮助面板打开时玩家还能看见身后的场景，知道自己被停在哪里
 	DimBackground->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.55f));
-	RootOverlay->AddChildToOverlay(DimBackground);
+	if (UOverlaySlot* DimSlot = Cast<UOverlaySlot>(RootOverlay->AddChildToOverlay(DimBackground)))
+	{
+		// 默认左上对齐会缩成 0 大小，必须 Fill 才铺满
+		DimSlot->SetHorizontalAlignment(HAlign_Fill);
+		DimSlot->SetVerticalAlignment(VAlign_Fill);
+	}
 
 	// 固定宽度的面板，避免文字多寡导致面板忽宽忽窄
 	USizeBox* PanelSizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PanelSizeBox"));

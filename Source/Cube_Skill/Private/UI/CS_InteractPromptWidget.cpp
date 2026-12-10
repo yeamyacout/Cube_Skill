@@ -67,6 +67,20 @@ void UCS_InteractPromptWidget::BuildDefaultLayout()
 	// 玩家视线又主要在看前方，抬头一眼就能看到。
 	UOverlay* Root = WidgetTree->ConstructWidget<UOverlay>(UOverlay::StaticClass(), TEXT("PromptRoot"));
 	WidgetTree->RootWidget = Root;
+	// 提示不锁输入：整层不参与命中，玩家的鼠标点击照常进游戏
+	Root->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+
+	// 半透明黑底：提示出现时把场景压暗，金色文字才有对比；
+	// 用 SelfHitTestInvisible 是让点击穿透，不影响继续操作
+	UBorder* Dim = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("PromptDim"));
+	Dim->SetBrushColor(FLinearColor(0.f, 0.f, 0.f, 0.5f));
+	Dim->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	// OverlaySlot 默认左上对齐，不 Fill 就只有 0 大小、根本看不见
+	if (UOverlaySlot* DimSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(Dim)))
+	{
+		DimSlot->SetHorizontalAlignment(HAlign_Fill);
+		DimSlot->SetVerticalAlignment(VAlign_Fill);
+	}
 
 	USizeBox* SizeBox = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("PromptSizeBox"));
 	SizeBox->SetHeightOverride(64.f);
