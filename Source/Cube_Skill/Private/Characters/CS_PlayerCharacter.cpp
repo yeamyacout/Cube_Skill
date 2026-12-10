@@ -161,7 +161,7 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 	
 	FollowCamera->SetRelativeLocation(FVector(0.f, 0.f, 64.f)); 
 	
-	FollowCamera->bUsePawnControlRotation = true;
+	FollowCamera->bUsePawnControlRotation = true; 
 
 	// 视口里只放一颗，用来拖满血位置和大小。空血在它正下方 HealthCubeDrop 处。
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> HealthCubeMarkerMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -186,7 +186,7 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 void ACS_PlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-
+	
 	// 视口里用来拖的灰方块不进游戏画面。变换留给血条上的真网格。
 	if (IsValid(HealthCubeFull))
 	{

@@ -819,4 +819,3 @@ void UCS_HealthWidget::BuildDefaultLayout()
 	{
 		Root->AddChildToCanvas(CubeIcon);
 	}
-}
