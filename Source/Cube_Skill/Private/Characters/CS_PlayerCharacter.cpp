@@ -505,6 +505,91 @@ void ACS_PlayerCharacter::ApplyDisplayRotation()
 	}
 }
 
+void ACS_PlayerCharacter::CollectHeldCubeVisuals(USceneComponent* Component, TArray<USceneComponent*>& OutComponents) const
+{
+	if (!IsValid(Component) || OutComponents.Contains(Component))
+	{
+		return;
+	}
+
+	OutComponents.Add(Component);
+	for (USceneComponent* Child : Component->GetAttachChildren())
+	{
+		CollectHeldCubeVisuals(Child, OutComponents);
+	}
+}
+
+void ACS_PlayerCharacter::SetHeldCubeVisualSuppressed(bool bSuppressed)
+{
+	if (bHeldCubeVisualSuppressed == bSuppressed)
+	{
+		return;
+	}
+
+	// 丢出可能发生在自动查找之前（例如蓝图没填），这里再解析一次
+	ResolveDisplayTarget();
+
+	int32 AffectedCount = 0;
+
+	if (bSuppressed)
+	{
+		if (IsValid(CubeRotation))
+		{
+			// 只拒绝新的 E/Q。已经入队的那次翻转是丢出前按下去的，让它播完，
+			// 收回来看到的就是丢出时已经决定的那一面，不会和数据层错位。
+			CubeRotation->SetFlipEnabled(false);
+		}
+
+		HeldCubeHiddenStates.Reset();
+		if (IsValid(CubeDisplayMesh))
+		{
+			// Cube 自己的 StaticMesh 是空的，看得见的立方体和发光挂在子组件上。
+			// 父组件的隐藏标记不会自动作用到子组件，必须逐个写。
+			// 先记下每个组件自己的标记：未解锁宝石本来就是藏着的，收回时不能被打开。
+			TArray<USceneComponent*> Visuals;
+			CollectHeldCubeVisuals(CubeDisplayMesh, Visuals);
+			HeldCubeHiddenStates.Reserve(Visuals.Num());
+			for (USceneComponent* Visual : Visuals)
+			{
+				FCSHeldCubeHiddenState& State = HeldCubeHiddenStates.AddDefaulted_GetRef();
+				State.Component = Visual;
+				State.bWasHiddenInGame = Visual->bHiddenInGame;
+				Visual->SetHiddenInGame(true, /*bPropagateToChildren=*/false);
+			}
+			AffectedCount = HeldCubeHiddenStates.Num();
+		}
+	}
+	else
+	{
+		AffectedCount = HeldCubeHiddenStates.Num();
+		for (const FCSHeldCubeHiddenState& State : HeldCubeHiddenStates)
+		{
+			if (USceneComponent* Visual = State.Component.Get())
+			{
+				Visual->SetHiddenInGame(State.bWasHiddenInGame, /*bPropagateToChildren=*/false);
+			}
+		}
+		HeldCubeHiddenStates.Reset();
+
+		if (IsValid(CubeDisplayMesh))
+		{
+			ApplyDisplayRotation();
+		}
+
+		if (IsValid(CubeRotation))
+		{
+			CubeRotation->SetFlipEnabled(true);
+		}
+	}
+
+	bHeldCubeVisualSuppressed = bSuppressed;
+
+	UE_LOG(LogTemp, Log, TEXT("[方块显示] %s 手上展示网格 %s（共 %d 个组件）"),
+		bSuppressed ? TEXT("隐藏") : TEXT("恢复"),
+		IsValid(CubeDisplayMesh) ? *CubeDisplayMesh->GetName() : TEXT("<未找到>"),
+		AffectedCount);
+}
+
 
 void ACS_PlayerCharacter::DebugPrintFlip(const TCHAR* Where)
 {
