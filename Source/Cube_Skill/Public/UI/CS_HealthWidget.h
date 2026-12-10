@@ -5,28 +5,24 @@
 #include "CoreMinimal.h"
 #include "Engine/EngineTypes.h"
 #include "Blueprint/UserWidget.h"
+#include "Components/ProgressBar.h"
 #include "CS_HealthWidget.generated.h"
 
 class UProgressBar;
+class UImage;
 class UCS_HealthComponent;
+class UCS_AbilityCollectionComponent;
+class UCS_CubeAbilityDataAsset;
+class ACS_PlayerCharacter;
+class ACS_HealthCubePreview;
+class FViewport;
 
 /**
- * 血条控件基类（C++ 版）
+ * 血量线
  *
- * 职责只有一个：订阅玩家 HealthComponent 的 OnHealthPercentChanged，
- * 拿到 0~1 的百分比直接推给 ProgressBar。不轮询、不 Cast、不每帧查组件。
- *
- * 与蓝图版本的区别（Unity 对照）：
- *   蓝图轮询版 = void Update() { bar.fillAmount = hp.Percent; }
- *   本类       = void OnEnable() { hp.OnHealthPercentChanged += SetBar; }
- *
- * 使用步骤：
- *   1. 新建 Widget Blueprint（或把现有 Widget_BP 的父类改成本类）
- *   2. 设计器里放一个 Progress Bar，把它的变量名改成 HealthBar
- *   3. 关卡蓝图 / PlayerController 里 Create Widget + Add to Viewport
- *
- * 注意：本类继承自 UUserWidget，而 UUserWidget 是 Abstract，
- *       所以不能直接用它建控件，必须有一个蓝图子类。
+ * 进度条平时的位置、颜色和填充方向用蓝图里摆好的那条。
+ * 方块滚动时，短边会拉开，铺上当前能力的一面，纹路跟转角一起走，停下后收回。
+ * 掉血时方块顺着竖线往下滚，回血时往上滚。窗口大小变了才重新对齐，不每帧重算。
  */
 UCLASS()
 class CUBE_SKILL_API UCS_HealthWidget : public UUserWidget
@@ -50,25 +46,22 @@ protected:
 	UFUNCTION()
 	void HandleHealthPercentChanged(float HealthPercent);
 
-	/**
-	 * 搭一个默认血条布局（左上角深底红条）
-	 *
-	 * 只在"控件树完全是空的"时调用——也就是新建一个继承本类的
-	 * 空 Widget Blueprint 直接使用时。设计师想自己摆样式，
-	 * 在设计器里放好控件即可，这里不会再插手。
-	 */
+	UFUNCTION()
+	void HandleAbilitySelected(int32 SlotIndex, UCS_CubeAbilityDataAsset* Ability);
+
+	UFUNCTION()
+	void HandleCubeOrientationChanged();
+
+	/** 控件树是空的时候搭一条细线和末端方块 */
 	void BuildDefaultLayout();
 
-	/**
-	 * 血条控件
-	 *
-	 * meta = (BindWidgetOptional)：
-	 *   设计器里存在**同名**（HealthBar）的 ProgressBar 时自动绑定；
-	 *   找不到也不报编译错误（Optional），只是这里为 nullptr。
-	 * 相当于 Unity 的 [SerializeField] 拖引用，但 UE 是按变量名自动匹配。
-	 */
+	/** 剩余血量的细线。宽度由百分比决定，进度本身保持铺满。 */
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UProgressBar> HealthBar;
+
+	/** 末端方块。显示的是场景捕获出来的手上那块方块。 */
+	UPROPERTY(meta = (BindWidgetOptional))
+	TObjectPtr<UImage> CubeIcon;
 
 private:
 	/** 找到玩家身上的 HealthComponent 并订阅事件（找不到就等定时器重试） */
@@ -77,14 +70,107 @@ private:
 	/** 定时器回调：角色迟迟没生成时反复尝试绑定 */
 	void RetryBind();
 
-	/** 用组件当前百分比立刻刷新一次（补初值） */
+	/** 用组件当前百分比立刻刷新一次（第一次不滚动） */
 	void ForceRefresh();
 
 	/** 退订，避免控件销毁后还挂在委托上 */
 	void UnbindHealth();
 
-	/** 真正去设置血条进度（做钳制） */
-	void SetBarPercent(float Percent);
+	/** 设定血量目标。第一次直接到位，之后交给滚动动画。 */
+	void SetTargetPercent(float Percent, bool bInstant);
+
+	void ApplyLayout();
+	void EnsureMotionTimer();
+	void TickMotion();
+	void SyncPreview();
+	void TryLockViewAnchor();
+	void HandleViewportResized(FViewport* Viewport, uint32 Unused);
+	void UpdateRollFace(bool bHealthMoving);
+	void CacheRestBarSize();
+	void ApplyVerticalBar();
+	bool ScreenPointToParentLocal(const FVector2D& ViewportPosition, USceneComponent* Parent, FVector& OutLocal) const;
+	bool WorldToWidgetLocal(const FVector& WorldPosition, FVector2D& OutLocal) const;
+	void BindPlayerVisuals(ACS_PlayerCharacter* Player);
+	void UnbindPlayerVisuals();
+	FLinearColor ResolveGlowColor() const;
+
+	/** 竖条高度（像素）。满血时从上铺到下。 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine", meta = (ClampMin = "40.0"))
+	float LineLength = 280.f;
+
+	/** 竖条宽度（像素）。不再收成细线。 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine", meta = (ClampMin = "8.0"))
+	float BarWidth = 36.f;
+
+	/** 末端方块的边长（像素）。滚过这么远就转 90 度。 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine", meta = (ClampMin = "8.0"))
+	float CubeSize = 72.f;
+
+	/** 竖线左上角。满血方块在这里，空血在正下方 LineLength 处。 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine")
+	FVector2D LineMargin = FVector2D(48.f, 80.f);
+
+	/** 方块沿血线移动的速度，1 表示一秒滚完整条线 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine", meta = (ClampMin = "0.05"))
+	float PercentPerSecond = 0.85f;
+
+	/** 顺着竖线滚的方向。画面上滚反了就改成 1。 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine")
+	float RollSign = -1.f;
+
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine")
+	FLinearColor LineColor = FLinearColor(0.72f, 0.08f, 0.08f, 1.f);
+
+	/**
+	 * 滚动时盖在进度条上的一面
+	 *
+	 * 平时不用，血条样子仍以蓝图为准。方块一开始滚就换成这张材质，停下后换回去。
+	 */
+	UPROPERTY(EditAnywhere, Category = "CS|HealthLine")
+	TSoftObjectPtr<UMaterialInterface> RollFaceMaterial;
+
+	UPROPERTY(Transient)
+	TObjectPtr<UMaterialInstanceDynamic> RollFaceMID;
+
+	/** 蓝图里进度条的原始样式，滚动结束后原样放回 */
+	FProgressBarStyle SavedBarStyle;
+
+	/** 蓝图里进度条的原始尺寸。滚动时只把短边拉开，结束再收回。 */
+	FVector2D RestBarSize = FVector2D(4.f, 280.f);
+
+	bool bRestBarSizeCached = false;
+	bool bFaceBrushActive = false;
+
+	/** 0 是蓝图里的细线，1 是展开后的那一面 */
+	float FaceOpen = 0.f;
+
+	/** 画面上已经滚到的百分比 */
+	float DisplayedPercent = 1.f;
+
+	/** 血量组件给出的目标百分比 */
+	float TargetPercent = 1.f;
+
+	/** 沿血线已经滚过的角度 */
+	float RollDegrees = 0.f;
+
+	bool bHasDisplayed = false;
+
+	/** 手上的方块晚于血量组件就绪时，重试抄网格的次数 */
+	int32 PreviewBindAttempts = 0;
+
+	/** 网格刚注册时拍不到，多拍几帧才出画面 */
+	int32 PreviewWarmupLeft = 0;
+
+	bool bPreviewBrushSet = false;
+
+	FTimerHandle MotionTimer;
+
+	UPROPERTY()
+	TObjectPtr<ACS_HealthCubePreview> CubePreview;
+
+	TWeakObjectPtr<ACS_PlayerCharacter> VisualPlayer;
+
+	TWeakObjectPtr<UCS_AbilityCollectionComponent> VisualCollection;
 
 	/** 缓存的组件引用，解绑时要用 */
 	UPROPERTY()
@@ -99,6 +185,11 @@ private:
 	 *   用定时器重试才可靠。
 	 */
 	FTimerHandle BindRetryTimer;
+
+	/** 窗口尺寸变化后稍等一帧，等界面排版完成再把方块对回竖线 */
+	FTimerHandle ViewportLockTimer;
+
+	FDelegateHandle ViewportResizedHandle;
 
 	/** 打开后在 Output Log 里打印绑定过程和每次更新，排查用 */
 	UPROPERTY(EditAnywhere, Category = "CS|Debug")

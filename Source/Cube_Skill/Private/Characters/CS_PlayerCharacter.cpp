@@ -20,6 +20,7 @@
 #include "Materials/MaterialInterface.h"
 #include "NiagaraComponent.h"
 #include "TimerManager.h"
+#include "UObject/ConstructorHelpers.h"
 
 namespace
 {
@@ -160,7 +161,20 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 	
 	FollowCamera->SetRelativeLocation(FVector(0.f, 0.f, 64.f)); 
 	
-	FollowCamera->bUsePawnControlRotation = true; 
+	FollowCamera->bUsePawnControlRotation = true;
+
+	// 视口里只放一颗，用来拖满血位置和大小。空血在它正下方 HealthCubeDrop 处。
+	static ConstructorHelpers::FObjectFinder<UStaticMesh> HealthCubeMarkerMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
+	HealthCubeFull = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HealthCubeFull"));
+	HealthCubeFull->SetupAttachment(FollowCamera);
+	HealthCubeFull->SetRelativeLocation(FVector(120.f, -55.f, 55.f));
+	HealthCubeFull->SetRelativeScale3D(FVector(0.16f));
+	HealthCubeFull->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+	HealthCubeFull->SetCastShadow(false);
+	if (HealthCubeMarkerMesh.Succeeded())
+	{
+		HealthCubeFull->SetStaticMesh(HealthCubeMarkerMesh.Object);
+	}
 
 	HealthComponent = CreateDefaultSubobject<UCS_HealthComponent>(TEXT("HealthComponent"));
 
@@ -172,7 +186,13 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 void ACS_PlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-	
+
+	// 视口里用来拖的灰方块不进游戏画面。变换留给血条上的真网格。
+	if (IsValid(HealthCubeFull))
+	{
+		HealthCubeFull->SetHiddenInGame(true);
+	}
+
 	// 翻转组件是在蓝图里 Add Component 加的，C++ 侧按类型取一次并缓存。
 	// 取不到不报错：说明这个角色没有方块翻转功能。
 	CubeRotation = FindComponentByClass<UCS_CubeRotationComponent>();
