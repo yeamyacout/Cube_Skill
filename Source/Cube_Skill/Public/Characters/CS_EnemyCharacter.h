@@ -365,6 +365,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|Spawn|Combat")
 	bool IsUniqueInLevel() const;
 
+
 private:
 
 	/**

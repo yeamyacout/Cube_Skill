@@ -2,6 +2,7 @@
 
 
 #include "Characters/CS_EnemyCharacter.h"
+#include "Kismet/GameplayStatics.h"
 
 #include "AIController.h"
 #include "Actor/CS_EnemyTriggerBox.h"
@@ -454,6 +455,7 @@ void ACS_EnemyCharacter::SetKnockbackVelocityOverride(const FVector& NewVelocity
 void ACS_EnemyCharacter::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
+
 
 	// ============================================================
 	//  被推动：每帧强制速度（在 Super::Tick 之后压，覆盖 CalcVelocity 的结果）

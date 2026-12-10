@@ -250,6 +250,13 @@ void ACS_FlameTongue::DamageTick()
 		const bool bFirstHit = !HitTargets.Contains(WeakTarget);
 		HitTargets.Add(WeakTarget);
 
+		// 诊断：确认实际伤害频率与来源
+		UE_LOG(LogTemp, Warning,
+			TEXT("[火舌诊断] %s 命中 %s（首次=%d 直接伤害=%d 伤害=%.1f 间隔=%.2f）"),
+			*GetName(), *Target->GetName(), bFirstHit ? 1 : 0,
+			bApplyDamageDirectly ? 1 : 0, Settings.FlameDamage,
+			Settings.DamageInterval);
+
 		// 火焰方块接入统一管线后关闭直接伤害：
 		// 火舌只负责判定与广播，避免“火舌 + 方块”双份结算。
 		if (bApplyDamageDirectly && Settings.FlameDamage > 0.f)
