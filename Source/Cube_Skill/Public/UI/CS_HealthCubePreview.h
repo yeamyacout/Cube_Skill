@@ -7,7 +7,7 @@
 class USceneCaptureComponent2D;
 class UTextureRenderTarget2D;
 class UStaticMeshComponent;
-class UDirectionalLightComponent;
+class UPointLightComponent;
 class USceneComponent;
 class ACS_PlayerCharacter;
 
@@ -85,6 +85,7 @@ private:
 	void CopyStaticMeshes(USceneComponent* DisplayRoot, USceneComponent* Source);
 	void FrameSubject();
 	void ApplyLightingChannels(UPrimitiveComponent* Primitive) const;
+	void SetupPreviewLight(UPointLightComponent* Light, const FRotator& Aim, float Intensity) const;
 
 	UPROPERTY()
 	TObjectPtr<USceneComponent> PreviewPivot;
@@ -93,10 +94,10 @@ private:
 	TObjectPtr<USceneCaptureComponent2D> Capture;
 
 	UPROPERTY()
-	TObjectPtr<UDirectionalLightComponent> KeyLight;
+	TObjectPtr<UPointLightComponent> KeyLight;
 
 	UPROPERTY()
-	TObjectPtr<UDirectionalLightComponent> FillLight;
+	TObjectPtr<UPointLightComponent> FillLight;
 
 	UPROPERTY()
 	TObjectPtr<UTextureRenderTarget2D> RenderTarget;

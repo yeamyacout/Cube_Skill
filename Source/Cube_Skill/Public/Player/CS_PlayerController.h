@@ -13,6 +13,7 @@ class UInputAction;
 class UInputMappingContext;
 class UInputComponent;
 class UEnhancedInputComponent;
+class ACharacter;
 class ACS_CubeProjectile;
 class ACS_PlayerCharacter;
 class UCS_CubeRotationComponent;
@@ -127,6 +128,23 @@ private:
 	bool bUsingDefaultProjectile = true;
 
 public:
+	/**
+	 * 死亡布娃娃期间停掉视角输入
+	 *
+	 * 鼠标仍会改 ControlRotation，角色又开着 bUseControllerRotationYaw，
+	 * FaceRotation 会每帧去拧胶囊。胶囊一带滚转，相机会把补偿写进相对旋转，
+	 * 复活后身体摆正了，镜头却还歪着。
+	 */
+	void SuppressLookForDeath();
+
+	/**
+	 * 复活后把视角摆正
+	 *
+	 * 只保留水平朝向。俯仰和滚转都清掉，相机相对旋转也归零，
+	 * 否则死亡时摆镜头留下的滚转会一直跟着。
+	 */
+	void RestoreViewAfterRespawn(float Yaw);
+
 	/**
 	 * 切换到指定索引的方块
 	 *
@@ -526,6 +544,14 @@ protected:
 	TObjectPtr<UCS_AbilityTipWidget> AbilityTipWidget;
 
 private:
+	/** 死亡期间是否已经压住了视角输入。SetIgnoreLookInput 是计数，必须成对解开。 */
+	bool bLookSuppressedForDeath = false;
+
+	/** 布娃娃前角色是否跟着控制器转向。复活时还给同一个角色。 */
+	bool bSavedUseControllerYaw = false;
+
+	TWeakObjectPtr<ACharacter> SavedYawCharacter;
+
 	/** ESC 回调（Enhanced Input 与原生键绑定共用同一个签名） */
 	void HandlePauseAction();
 

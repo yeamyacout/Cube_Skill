@@ -1,7 +1,7 @@
 #include "UI/CS_HealthCubePreview.h"
 
 #include "Characters/CS_PlayerCharacter.h"
-#include "Components/DirectionalLightComponent.h"
+#include "Components/PointLightComponent.h"
 #include "Components/SceneCaptureComponent2D.h"
 #include "Components/SceneComponent.h"
 #include "Camera/PlayerCameraManager.h"
@@ -47,27 +47,12 @@ ACS_HealthCubePreview::ACS_HealthCubePreview()
 	Capture->ShowFlags.SetBloom(false);
 	Capture->ShowFlags.SetMotionBlur(false);
 
-	KeyLight = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("KeyLight"));
-	KeyLight->SetupAttachment(Root);
-	KeyLight->SetMobility(EComponentMobility::Movable);
-	KeyLight->SetIntensity(15.f);
-	KeyLight->SetCastShadows(false);
-	KeyLight->SetRelativeRotation(FRotator(-48.f, 35.f, 0.f));
-
-	FillLight = CreateDefaultSubobject<UDirectionalLightComponent>(TEXT("FillLight"));
-	FillLight->SetupAttachment(Root);
-	FillLight->SetMobility(EComponentMobility::Movable);
-	FillLight->SetIntensity(5.f);
-	FillLight->SetCastShadows(false);
-	FillLight->SetRelativeRotation(FRotator(20.f, -150.f, 0.f));
-
-	// 灯只打通道 1，不照关卡。方块自己同时开通道 0 和 1，地牢里的灯也能照到它。
-	FLightingChannels PreviewChannel;
-	PreviewChannel.bChannel0 = false;
-	PreviewChannel.bChannel1 = true;
-	PreviewChannel.bChannel2 = false;
-	KeyLight->LightingChannels = PreviewChannel;
-	FillLight->LightingChannels = PreviewChannel;
+	// 定向光会去抢体积雾和半透明唯一的前向主光，关卡里就会跳出优先级警告。
+	// 点光不参加这轮竞选，只照通道 1 上的血条方块。
+	KeyLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("KeyLight"));
+	FillLight = CreateDefaultSubobject<UPointLightComponent>(TEXT("FillLight"));
+	SetupPreviewLight(KeyLight, FRotator(-48.f, 35.f, 0.f), 15.f);
+	SetupPreviewLight(FillLight, FRotator(20.f, -150.f, 0.f), 5.f);
 }
 
 void ACS_HealthCubePreview::BeginPlay()
@@ -288,6 +273,40 @@ void ACS_HealthCubePreview::SetViewPose(float Percent, const FQuat& HandWorldRot
 	const float Clamped = FMath::Clamp(Percent, 0.f, 1.f);
 	SetActorRelativeLocation(FMath::Lerp(LocalAtEmpty, LocalAtFull, Clamped));
 	SetActorRelativeRotation(Relative);
+}
+
+void ACS_HealthCubePreview::SetupPreviewLight(UPointLightComponent* Light, const FRotator& Aim, float Intensity) const
+{
+	if (!Light)
+	{
+		return;
+	}
+
+	Light->SetupAttachment(GetRootComponent());
+	Light->SetMobility(EComponentMobility::Movable);
+	Light->SetIntensity(Intensity);
+	Light->SetCastShadows(false);
+	// 关掉平方反比，方块跟着标记缩放时亮度才不会忽明忽暗。
+	Light->bUseInverseSquaredFalloff = false;
+	Light->LightFalloffExponent = 2.f;
+	// 半径按世界单位，不跟 Actor 缩放。方块只有几十厘米，这个范围足够罩住。
+	Light->AttenuationRadius = 2000.f;
+	// 不照雾、不照半透明、不进全局光照，避免点光在镜头前染出一团雾。
+	Light->VolumetricScatteringIntensity = 0.f;
+	Light->bAffectTranslucentLighting = false;
+	Light->bCastVolumetricShadow = false;
+	Light->IndirectLightingIntensity = 0.f;
+	Light->bAffectGlobalIllumination = false;
+	Light->bAffectReflection = false;
+
+	FLightingChannels PreviewChannel;
+	PreviewChannel.bChannel0 = false;
+	PreviewChannel.bChannel1 = true;
+	PreviewChannel.bChannel2 = false;
+	Light->LightingChannels = PreviewChannel;
+
+	// Aim 是旧定向光的照射方向。灯放在来光的一侧，照进方块中心。
+	Light->SetRelativeLocation(-Aim.Vector() * 150.f);
 }
 
 void ACS_HealthCubePreview::ApplyLightingChannels(UPrimitiveComponent* Primitive) const

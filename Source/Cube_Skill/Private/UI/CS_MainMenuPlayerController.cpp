@@ -102,6 +102,10 @@ void ACS_MainMenuPlayerController::CreateMenuWidget()
 			*CubeClass->GetName());
 	}
 
+	// 必须在 AddToViewport 之前：Slate 控件在这一步创建，之后改 bIsFocusable 不会生效。
+	// 不设的话 FInputModeUIOnly 会去聚焦一个不可聚焦的控件，日志报
+	// "Attempting to focus Non-Focusable widget"。
+	MenuWidget->SetIsFocusable(true);
 	MenuWidget->AddToViewport(/*ZOrder=*/0);
 
 	// 输入模式放在 AddToViewport 之后：焦点目标必须已经挂到视口上才有效。

@@ -27,6 +27,7 @@
 #include "GameFramework/GameModeBase.h"
 #include "Kismet/GameplayStatics.h"
 #include "Player/CS_GameInstance.h"
+#include "Player/CS_PlayerController.h"
 #include "TimerManager.h"
 
 ACS_CheckpointManager::ACS_CheckpointManager()
@@ -439,6 +440,10 @@ void ACS_CheckpointManager::EnterRagdoll(APawn* Pawn)
 		if (AController* Ctrl = Char->GetController())
 		{
 			Ctrl->SetIgnoreMoveInput(true);
+			if (ACS_PlayerController* PlayerController = Cast<ACS_PlayerController>(Ctrl))
+			{
+				PlayerController->SuppressLookForDeath();
+			}
 		}
 
 		if (UCharacterMovementComponent* Move = Char->GetCharacterMovement())
@@ -654,9 +659,16 @@ void ACS_CheckpointManager::DestroyDeathCamera()
 			Cam->SetActive(true);
 		}
 
-		// 同时把控制器旋转对齐到角色朝向，
-		// 否则玩家可能一复活就面朝背后的方向。
-		PC->SetControlRotation(PC->GetPawn()->GetActorRotation());
+		// 只留水平朝向。死亡时鼠标摆出来的俯仰和滚转不能带回来。
+		const float Yaw = PC->GetPawn()->GetActorRotation().Yaw;
+		if (ACS_PlayerController* PlayerController = Cast<ACS_PlayerController>(PC))
+		{
+			PlayerController->RestoreViewAfterRespawn(Yaw);
+		}
+		else
+		{
+			PC->SetControlRotation(FRotator(0.f, Yaw, 0.f));
+		}
 	}
 
 	if (DeathCamera)
@@ -1070,6 +1082,17 @@ void ACS_CheckpointManager::ExecuteRespawn()
 	}
 
 	UE_LOG(LogTemp, Log, TEXT("[复活管理] 玩家已移动到 %s"), *RespawnLoc.ToCompactString());
+
+	// 传送之后再摆一次视角：销毁死亡相机时角色还躺在原地，
+	// 那次对齐用的是尸体朝向。落点朝向要以读档点为准，滚转必须是 0。
+	if (ACS_PlayerController* PlayerController = Cast<ACS_PlayerController>(Pawn->GetController()))
+	{
+		PlayerController->RestoreViewAfterRespawn(RespawnRot.Yaw);
+	}
+	else if (AController* Ctrl = Pawn->GetController())
+	{
+		Ctrl->SetControlRotation(FRotator(0.f, RespawnRot.Yaw, 0.f));
+	}
 
 	// 诊断：传送后确认相机确实跟着 Pawn 过来了。
 	// 如果相机世界位置还停在死亡点附近，说明相机没有重新附着到 Pawn，
