@@ -124,6 +124,21 @@ public:
 	float HealthCubeDrop = 80.f;
 
 	/**
+	 * 血条填充，跟血条方块一样挂在摄像机上。
+	 *
+	 * 在蓝图里把它拖到方块旁边。沿自己的局部 Z 从底部按血量缩短，
+	 * 不再用屏幕像素定位，换分辨率时条和方块不会分开。
+	 */
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "CS|HealthCube", meta = (DisplayName = "血条填充"))
+	TObjectPtr<UStaticMeshComponent> HealthBarFill;
+
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|HealthCube", meta = (DisplayName = "血条填充颜色"))
+	FLinearColor HealthBarFillColor = FLinearColor(0.86f, 0.16f, 0.12f, 1.f);
+
+	/** 按当前显示血量缩短填充。0 藏起填充，1 用蓝图里摆好的满血尺寸。 */
+	void SetHealthBarPercent(float Percent);
+
+	/**
 	 * 丢出期间藏起手上的展示方块，并关掉 E/Q
 	 *
 	 * Cube 自己往往没有网格，看得见的模型挂在它下面。
@@ -368,4 +383,15 @@ private:
 	void StopNatureGasRecovery();
 	void ApplyNatureGasWalkSpeed(float Ratio);
 	void UpdateActorTickForNatureGas();
+
+	/** 记下填充在蓝图里的满血变换。只记一次，避免缩短之后把缩短结果当成满血。 */
+	void CacheHealthBarFillBase();
+	void ApplyHealthBarColor(UStaticMeshComponent* BarComponent, const FLinearColor& Color) const;
+
+	bool bHealthBarFillCached = false;
+	FVector HealthBarFillBaseLocation = FVector::ZeroVector;
+	FVector HealthBarFillBaseScale = FVector::OneVector;
+	FQuat HealthBarFillBaseRotation = FQuat::Identity;
+	/** 网格局部空间里，底面相对枢轴的 Z。默认立方体是 -50。 */
+	float HealthBarFillMeshMinZ = -50.f;
 };

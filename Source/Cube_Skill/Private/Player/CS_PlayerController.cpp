@@ -11,6 +11,7 @@
 #include "InputMappingContext.h"
 #include "InputCoreTypes.h"
 #include "HAL/PlatformTime.h"
+#include "Camera/CameraComponent.h"
 #include "GameFramework/Character.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Animation/AnimInstance.h"
@@ -585,6 +586,73 @@ void ACS_PlayerController::Move(const FInputActionValue& Value)
 
 	GetPawn()->AddMovementInput(ForwardDirection, MovementVector.Y);
 	GetPawn()->AddMovementInput(RightDirection, MovementVector.X);
+}
+
+void ACS_PlayerController::SuppressLookForDeath()
+{
+	// SetIgnoreLookInput 内部是计数，重复死亡广播不能加两次。
+	if (!bLookSuppressedForDeath)
+	{
+		SetIgnoreLookInput(true);
+		bLookSuppressedForDeath = true;
+	}
+
+	if (ACharacter* Char = GetCharacter())
+	{
+		if (SavedYawCharacter.Get() != Char)
+		{
+			bSavedUseControllerYaw = Char->bUseControllerRotationYaw;
+			SavedYawCharacter = Char;
+		}
+
+		// 关掉之后 FaceRotation 不再每帧写胶囊朝向，布娃娃就不会被鼠标拧出滚转。
+		Char->bUseControllerRotationYaw = false;
+	}
+}
+
+void ACS_PlayerController::RestoreViewAfterRespawn(float Yaw)
+{
+	if (bLookSuppressedForDeath)
+	{
+		SetIgnoreLookInput(false);
+		bLookSuppressedForDeath = false;
+	}
+
+	// 这一帧里可能还堆着死亡前的鼠标位移，不丢的话会在摆正之后立刻再歪一次。
+	RotationInput = FRotator::ZeroRotator;
+	SetControlRotation(FRotator(0.f, Yaw, 0.f));
+
+	ACharacter* Char = GetCharacter();
+	if (!Char)
+	{
+		return;
+	}
+
+	if (SavedYawCharacter.Get() == Char)
+	{
+		Char->bUseControllerRotationYaw = bSavedUseControllerYaw;
+		SavedYawCharacter = nullptr;
+	}
+
+	TInlineComponentArray<UCameraComponent*> Cameras;
+	Char->GetComponents(Cameras);
+	for (UCameraComponent* Cam : Cameras)
+	{
+		if (!Cam)
+		{
+			continue;
+		}
+
+		// 手上的展示相机和别的相机不要动，只复位真正跟着控制器的那颗。
+		if (!Cam->bUsePawnControlRotation && Cam->GetFName() != TEXT("FollowCamera"))
+		{
+			continue;
+		}
+
+		const FVector RelativeLocation = Cam->GetRelativeLocation();
+		Cam->SetRelativeLocationAndRotation(RelativeLocation, FRotator::ZeroRotator);
+		Cam->bUsePawnControlRotation = true;
+	}
 }
 
 void ACS_PlayerController::Look(const FInputActionValue& Value)

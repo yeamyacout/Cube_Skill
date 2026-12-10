@@ -16,6 +16,7 @@
 #include "Types/WidgetActiveTimerDelegate.h"
 #include "UI/CS_MainMenuCube.h"
 #include "UI/CS_UIFantasy.h"
+#include "UI/CS_MainMenuPlayerController.h"
 #include "Widgets/SWidget.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSMainMenu, Log, All);
@@ -352,10 +353,21 @@ FReply UCS_MainMenuWidget::NativeOnMouseButtonUp(const FGeometry& InGeometry, co
 
 void UCS_MainMenuWidget::HandleStartClicked()
 {
+	if (bStartCommitted)
+	{
+		return;
+	}
+
 	if (StartLevelName.IsNone())
 	{
 		UE_LOG(LogCSMainMenu, Error, TEXT("StartLevelName 未设置，无法开始游戏"));
 		return;
+	}
+
+	bStartCommitted = true;
+	if (StartButton)
+	{
+		StartButton->SetIsEnabled(false);
 	}
 
 	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
@@ -371,15 +383,40 @@ void UCS_MainMenuWidget::HandleStartClicked()
 			GI->ClearCheckpoint();
 		}
 
-		UE_LOG(LogCSMainMenu, Log, TEXT("开始游戏 -> %s"), *StartLevelName.ToString());
-
 		// 进关后自动弹一次帮助：标记放在 GameInstance 上，
-		// 因为点完开始游戏 PlayerController 会被销毁重建，只有它能跨过切关。
+		// 因为过场结束后 PlayerController 会被销毁重建，只有它能跨过切关。
 		if (bShowHelpOnStart)
 		{
 			GI->SetPendingHelpPopup(true);
 		}
+	}
 
+	// 先演铁栅升起、镜头推进。找不到铁栅时控制器返回 false，马上切关。
+	if (ACS_MainMenuPlayerController* PC = Cast<ACS_MainMenuPlayerController>(GetOwningPlayer()))
+	{
+		if (PC->PlayStartGateSequence(this))
+		{
+			// 菜单盖住画面的话，升起和推镜头都看不见。
+			SetVisibility(ESlateVisibility::Collapsed);
+			return;
+		}
+	}
+
+	CommitStartTravel();
+}
+
+void UCS_MainMenuWidget::CommitStartTravel()
+{
+	if (bTravelStarted)
+	{
+		return;
+	}
+	bTravelStarted = true;
+
+	UE_LOG(LogCSMainMenu, Log, TEXT("开始游戏 -> %s"), *StartLevelName.ToString());
+
+	if (UCS_GameInstance* GI = GetGameInstance<UCS_GameInstance>())
+	{
 		// 走统一的加载流程：黑屏 + 进度条 + 异步预加载，避免进关卡前卡住几秒。
 		// 注意不要再用 ClientSetCameraFade(bHoldWhenFinished=true)：
 		// 那样会在新关卡里留下永久黑屏（没人负责淡入）。

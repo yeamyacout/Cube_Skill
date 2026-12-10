@@ -17,6 +17,7 @@
 #include "Engine/Engine.h"
 #include "Engine/World.h"
 #include "GameFramework/CharacterMovementComponent.h"
+#include "Materials/MaterialInstanceDynamic.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraComponent.h"
 #include "Particles/ParticleSystemComponent.h"
@@ -162,7 +163,7 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 	
 	FollowCamera->SetRelativeLocation(FVector(0.f, 0.f, 64.f)); 
 	
-	FollowCamera->bUsePawnControlRotation = true;
+	FollowCamera->bUsePawnControlRotation = true; 
 
 	// 视口里只放一颗，用来拖满血位置和大小。空血在它正下方 HealthCubeDrop 处。
 	static ConstructorHelpers::FObjectFinder<UStaticMesh> HealthCubeMarkerMesh(TEXT("/Engine/BasicShapes/Cube.Cube"));
@@ -177,6 +178,36 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 		HealthCubeFull->SetStaticMesh(HealthCubeMarkerMesh.Object);
 	}
 
+	// 引擎自发光材质没有 Color 参数，动态材质改不了色，条会一直是白的。
+	// 和方块投射物一样用 BasicShapeMaterial，它的 Color 能被动态材质改掉。
+	static ConstructorHelpers::FObjectFinder<UMaterialInterface> HealthBarMaterial(
+		TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	// Finder 是函数内 static，lambda 不能捕获。先抄到普通指针上。
+	UStaticMesh* BarMesh = HealthCubeMarkerMesh.Succeeded() ? HealthCubeMarkerMesh.Object : nullptr;
+	UMaterialInterface* BarMaterial = HealthBarMaterial.Succeeded() ? HealthBarMaterial.Object : nullptr;
+	auto SetupHealthBarMesh = [this, BarMesh, BarMaterial](UStaticMeshComponent* BarComponent, const FVector& BarLocation, const FVector& BarScale)
+	{
+		BarComponent->SetupAttachment(FollowCamera);
+		BarComponent->SetMobility(EComponentMobility::Movable);
+		BarComponent->SetRelativeLocation(BarLocation);
+		BarComponent->SetRelativeScale3D(BarScale);
+		BarComponent->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+		BarComponent->SetCastShadow(false);
+		if (BarMesh)
+		{
+			BarComponent->SetStaticMesh(BarMesh);
+		}
+		if (BarMaterial)
+		{
+			BarComponent->SetMaterial(0, BarMaterial);
+		}
+	};
+
+	// 默认贴在方块左侧，高度等于掉血下移。蓝图里可以再拖。
+	// 立方体高 100，缩放 0.8 就是 80 厘米，中心放在满血和空血的中点。
+	HealthBarFill = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("HealthBarFill"));
+	SetupHealthBarMesh(HealthBarFill, FVector(120.f, -70.f, 15.f), FVector(0.04f, 0.04f, 0.8f));
+
 	HealthComponent = CreateDefaultSubobject<UCS_HealthComponent>(TEXT("HealthComponent"));
 
 	// 元素受击效果：默认在相机前挂 Niagara 火焰。特效资产、偏移、缩放都在 BP_PlayerCharacter 里配。
@@ -184,14 +215,83 @@ ACS_PlayerCharacter::ACS_PlayerCharacter()
 }
 
 
+void ACS_PlayerCharacter::CacheHealthBarFillBase()
+{
+	if (bHealthBarFillCached || !IsValid(HealthBarFill))
+	{
+		return;
+	}
+
+	HealthBarFillBaseLocation = HealthBarFill->GetRelativeLocation();
+	HealthBarFillBaseScale = HealthBarFill->GetRelativeScale3D();
+	HealthBarFillBaseRotation = HealthBarFill->GetRelativeRotation().Quaternion();
+	HealthBarFillMeshMinZ = -50.f;
+	if (const UStaticMesh* FillMesh = HealthBarFill->GetStaticMesh())
+	{
+		HealthBarFillMeshMinZ = FillMesh->GetBoundingBox().Min.Z;
+	}
+	bHealthBarFillCached = true;
+}
+
+void ACS_PlayerCharacter::ApplyHealthBarColor(UStaticMeshComponent* BarComponent, const FLinearColor& Color) const
+{
+	if (!IsValid(BarComponent))
+	{
+		return;
+	}
+
+	// 蓝图里可能还留着上一版的自发光材质。这里强制换成带 Color 参数的材质，填充色才会生效。
+	UMaterialInterface* BaseMat = LoadObject<UMaterialInterface>(
+		nullptr, TEXT("/Engine/BasicShapes/BasicShapeMaterial.BasicShapeMaterial"));
+	if (UMaterialInstanceDynamic* Mid = BarComponent->CreateDynamicMaterialInstance(0, BaseMat))
+	{
+		Mid->SetVectorParameterValue(TEXT("Color"), Color);
+	}
+}
+
+void ACS_PlayerCharacter::SetHealthBarPercent(float Percent)
+{
+	if (!IsValid(HealthBarFill))
+	{
+		return;
+	}
+
+	CacheHealthBarFillBase();
+	const float Clamped = FMath::Clamp(Percent, 0.f, 1.f);
+	if (Clamped <= KINDA_SMALL_NUMBER)
+	{
+		HealthBarFill->SetHiddenInGame(true);
+		return;
+	}
+
+	HealthBarFill->SetHiddenInGame(false);
+	FVector Scale = HealthBarFillBaseScale;
+	Scale.Z *= Clamped;
+
+	// 枢轴在立方体中心。按比例缩短后把底面送回满血时的底面，血条才是从下往上长。
+	const FVector MeshBottom(0.f, 0.f, HealthBarFillMeshMinZ);
+	const FVector BaseBottom = HealthBarFillBaseLocation
+		+ HealthBarFillBaseRotation.RotateVector(HealthBarFillBaseScale * MeshBottom);
+	const FVector NewBottomOffset = HealthBarFillBaseRotation.RotateVector(Scale * MeshBottom);
+	HealthBarFill->SetRelativeScale3D(Scale);
+	HealthBarFill->SetRelativeLocation(BaseBottom - NewBottomOffset);
+}
+
 void ACS_PlayerCharacter::BeginPlay()
 {
 	Super::BeginPlay();
-
+	
 	// 视口里用来拖的灰方块不进游戏画面。变换留给血条上的真网格。
 	if (IsValid(HealthCubeFull))
 	{
 		HealthCubeFull->SetHiddenInGame(true);
+	}
+
+	ApplyHealthBarColor(HealthBarFill, HealthBarFillColor);
+	CacheHealthBarFillBase();
+	if (HealthComponent)
+	{
+		SetHealthBarPercent(HealthComponent->GetHealthPercent());
 	}
 
 	// 翻转组件是在蓝图里 Add Component 加的，C++ 侧按类型取一次并缓存。
