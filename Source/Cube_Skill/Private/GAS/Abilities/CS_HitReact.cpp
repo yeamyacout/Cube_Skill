@@ -83,6 +83,19 @@ void UCS_HitReact::HandleHealthChanged(float CurrentHealth, float MaxHealth, flo
 		}
 	}
 
+	// 受击冷却：上一次受击后 HitReactCooldown 秒内不再被打断。
+	// Boss 配 5 秒，避免被连续命中锁死成木桩。
+	if (HitReactCooldown > 0.f)
+	{
+		const UWorld* World = Character ? Character->GetWorld() : nullptr;
+		const float Now = World ? World->GetTimeSeconds() : 0.f;
+		if (Now - LastHitReactTime < HitReactCooldown)
+		{
+			return;
+		}
+		LastHitReactTime = Now;
+	}
+
 	if (!IsValid(HitReactMontage))
 	{
 		return;
