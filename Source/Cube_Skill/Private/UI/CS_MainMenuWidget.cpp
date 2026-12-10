@@ -1,12 +1,22 @@
 #include "UI/CS_MainMenuWidget.h"
 
+#include "Blueprint/WidgetTree.h"
 #include "Components/Button.h"
+#include "Components/CanvasPanel.h"
+#include "Components/CanvasPanelSlot.h"
+#include "Components/PanelWidget.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBoxSlot.h"
 #include "GameFramework/PlayerController.h"
 #include "InputCoreTypes.h"   // EKeys::LeftMouseButton
 #include "Kismet/GameplayStatics.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Player/CS_GameInstance.h"
+#include "Types/SlateEnums.h"
+#include "Types/WidgetActiveTimerDelegate.h"
 #include "UI/CS_MainMenuCube.h"
+#include "UI/CS_UIFantasy.h"
+#include "Widgets/SWidget.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSMainMenu, Log, All);
 
@@ -34,10 +44,206 @@ void UCS_MainMenuWidget::NativeOnInitialized()
 	{
 		UE_LOG(LogCSMainMenu, Error, TEXT("WBP 里缺少名为 QuitButton 的按钮"));
 	}
+
+	// 主菜单的按钮在蓝图里绑了事件（StartButton_1 = 最终试炼），不能重建树，
+	// 只做样式统一：文字字体/颜色、按钮底色。
+	// 设计器预览里不套皮肤，避免打开 WBP 就把资产改脏。
+	if (!IsDesignTime())
+	{
+		CS::UI::ApplySkinToTree(WidgetTree);
+		AddMenuTitle();
+
+		// 记下需要校正尺寸的按钮：布局跑完第一帧后按实际大小补缩放
+		MenuButtons.Reset();
+		if (IsValid(StartButton))
+		{
+			MenuButtons.Add(StartButton);
+		}
+		if (IsValid(QuitButton))
+		{
+			MenuButtons.Add(QuitButton);
+		}
+		if (WidgetTree)
+		{
+			if (UButton* TrialButton = Cast<UButton>(WidgetTree->FindWidget(TEXT("StartButton_1"))))
+			{
+				MenuButtons.Add(TrialButton);
+			}
+		}
+	}
 }
+
+void UCS_MainMenuWidget::NativeConstruct()
+{
+	Super::NativeConstruct();
+
+	// 等第一帧真正排完版再校正尺寸：这时 WBP 的 CanvasPanel 槽位才算出了最终大小
+	if (!bSizeAdjusted)
+	{
+		if (TSharedPtr<SWidget> SlateWidget = GetCachedWidget())
+		{
+			SizeTimerHandle = SlateWidget->RegisterActiveTimer(0.f,
+				FWidgetActiveTimerDelegate::CreateUObject(this, &UCS_MainMenuWidget::HandleEnsureButtonSize));
+		}
+	}
+}
+
+
+void UCS_MainMenuWidget::AddMenuTitle()
+{
+	if (bTitleAdded || !WidgetTree)
+	{
+		return;
+	}
+
+	UPanelWidget* RootPanel = Cast<UPanelWidget>(WidgetTree->RootWidget);
+	if (!RootPanel)
+	{
+		return;
+	}
+
+	// 标题只在运行时补，不写进 WBP 资产：编辑器没开也能加字
+	UTextBlock* Title = WidgetTree->ConstructWidget<UTextBlock>(
+		UTextBlock::StaticClass(), TEXT("CS_MenuTitle"));
+	Title->SetText(FText::FromString(TEXT("神骸魔方")));
+	Title->SetFont(CS::UI::MakeFont(96, /*bTitle=*/true, /*bOutline=*/true));
+	Title->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
+	Title->SetJustification(ETextJustify::Center);
+
+	if (UCanvasPanel* Canvas = Cast<UCanvasPanel>(RootPanel))
+	{
+		// 顶部居中：锚点定在画布宽 50%、高 14% 处，自动按文字大小撑开
+		if (UCanvasPanelSlot* TitleSlot = Canvas->AddChildToCanvas(Title))
+		{
+			TitleSlot->SetAnchors(FAnchors(0.5f, 0.14f));
+			TitleSlot->SetAlignment(FVector2D(0.5, 0.5));
+			TitleSlot->SetPosition(FVector2D::ZeroVector);
+			TitleSlot->SetAutoSize(true);
+		}
+	}
+	else
+	{
+		RootPanel->AddChild(Title);
+	}
+
+	bTitleAdded = true;
+}
+
+
+EActiveTimerReturnType UCS_MainMenuWidget::HandleEnsureButtonSize(double InCurrentTime, float InDeltaTime)
+{
+	(void)InCurrentTime;
+	(void)InDeltaTime;
+
+	++SizeAttempts;
+
+	// 目标尺寸（设计单位）：和 CS_UIFantasy 里的下限保持一致
+	const FVector2D TargetSize(640.0, 150.0);
+
+	// 第一阶段：先把按钮的槽位尺寸改成目标大小。
+	// 这一步是"布局层面"的放大，字是重新排版出来的，不会糊；
+	// 渲染缩放只是最后兜底，能不用就不用。
+	if (!bLayoutForced)
+	{
+		bLayoutForced = true;
+
+		for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+		{
+			UButton* Button = WeakButton.Get();
+			if (!IsValid(Button))
+			{
+				continue;
+			}
+
+			if (UCanvasPanelSlot* CanvasSlot = Cast<UCanvasPanelSlot>(Button->Slot))
+			{
+				CanvasSlot->SetAutoSize(false);
+				CanvasSlot->SetSize(TargetSize);
+			}
+			else if (UVerticalBoxSlot* VerticalSlot = Cast<UVerticalBoxSlot>(Button->Slot))
+			{
+				// 竖排里让它按内容尺寸排，配合前面抬高的字号/内边距
+				VerticalSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+			}
+		}
+
+		return EActiveTimerReturnType::Continue;
+	}
+
+	// 第二阶段：重新量一次。槽位没吃住（比如按钮的父级把尺寸又压回去）才退回渲染缩放
+	bool bAllMeasured = true;
+	for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+	{
+		const UButton* Button = WeakButton.Get();
+		if (!IsValid(Button))
+		{
+			continue;
+		}
+
+		const FVector2D Size = Button->GetCachedGeometry().GetLocalSize();
+		if (Size.X <= 1.0 || Size.Y <= 1.0)
+		{
+			bAllMeasured = false;
+			break;
+		}
+	}
+
+	if (!bAllMeasured && SizeAttempts < 6)
+	{
+		return EActiveTimerReturnType::Continue;
+	}
+
+	bSizeAdjusted = true;
+
+	for (const TWeakObjectPtr<UButton>& WeakButton : MenuButtons)
+	{
+		UButton* Button = WeakButton.Get();
+		if (!IsValid(Button))
+		{
+			continue;
+		}
+
+		const FGeometry& Geometry = Button->GetCachedGeometry();
+		const FVector2D ActualSize = Geometry.GetLocalSize();
+		const FVector2D ScreenPos = Geometry.GetAbsolutePosition();
+
+		UE_LOG(LogCSMainMenu, Log, TEXT("[主菜单] 按钮 %s 实际尺寸 %.0fx%.0f 位置 (%.0f, %.0f)"),
+			*Button->GetName(), ActualSize.X, ActualSize.Y, ScreenPos.X, ScreenPos.Y);
+
+		if (ActualSize.X <= 1.0 || ActualSize.Y <= 1.0)
+		{
+			continue;
+		}
+
+		if (ActualSize.X < TargetSize.X * 0.95 || ActualSize.Y < TargetSize.Y * 0.95)
+		{
+			const double ScaleX = TargetSize.X / ActualSize.X;
+			const double ScaleY = TargetSize.Y / ActualSize.Y;
+			const double Scale = FMath::Clamp(FMath::Min(ScaleX, ScaleY), 1.0, 2.5);
+
+			Button->SetRenderTransformPivot(FVector2D(0.5, 0.5));
+			Button->SetRenderScale(FVector2D(Scale, Scale));
+
+			UE_LOG(LogCSMainMenu, Log, TEXT("[主菜单] 按钮 %s 槽位没吃住，退回渲染缩放 x%.2f（文字会略糊）"),
+				*Button->GetName(), Scale);
+		}
+	}
+
+	return EActiveTimerReturnType::Stop;
+}
+
 
 void UCS_MainMenuWidget::NativeDestruct()
 {
+	if (SizeTimerHandle.IsValid() && !bSizeAdjusted)
+	{
+		if (TSharedPtr<SWidget> SlateWidget = GetCachedWidget())
+		{
+			SlateWidget->UnRegisterActiveTimer(SizeTimerHandle.ToSharedRef());
+		}
+	}
+	SizeTimerHandle.Reset();
+
 	if (StartButton)
 	{
 		StartButton->OnClicked.RemoveDynamic(this, &UCS_MainMenuWidget::HandleStartClicked);

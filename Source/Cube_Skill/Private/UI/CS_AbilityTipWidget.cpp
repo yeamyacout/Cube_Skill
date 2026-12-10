@@ -4,21 +4,53 @@
 #include "UI/CS_AbilityTipWidget.h"
 
 #include "Ability/CS_CubeAbilityDataAsset.h"
-#include "Components/Image.h"
-#include "Components/TextBlock.h"
 #include "Blueprint/WidgetTree.h"
-#include "Blueprint/WidgetTree.h"
-#include "Components/CanvasPanel.h"
-#include "Components/CanvasPanelSlot.h"
 #include "Components/Border.h"
-#include "Components/VerticalBox.h"
-#include "Components/VerticalBoxSlot.h"
+#include "Components/CS_AbilityCollectionComponent.h"
 #include "Components/HorizontalBox.h"
 #include "Components/HorizontalBoxSlot.h"
+#include "Components/Image.h"
+#include "Components/Overlay.h"
+#include "Components/OverlaySlot.h"
+#include "Components/ScrollBox.h"
 #include "Components/SizeBox.h"
-#include "Components/Spacer.h"
+#include "Components/TextBlock.h"
+#include "Components/VerticalBox.h"
+#include "Components/VerticalBoxSlot.h"
+#include "HAL/PlatformTime.h"
+#include "InputCoreTypes.h"
+#include "Player/CS_PlayerController.h"
+#include "UI/CS_ElementGuide.h"
+#include "UI/CS_UIFantasy.h"
 
 DEFINE_LOG_CATEGORY_STATIC(LogCSAbilityTip, Log, All);
+
+namespace
+{
+	/** 内置说明：WBP 里没填 / 填错时的唯一可信来源 */
+	FText BuiltInDescription(int32 AbilityNumber)
+	{
+		switch (AbilityNumber)
+		{
+		case 1:
+			return FText::FromString(TEXT(
+				"按下鼠标左键投掷火焰方块；需要使用基础方块推开敌人时，按下 T 切回基础方块。\n\n"
+				"火焰方块生成火舌，对范围内敌人持续造成灼烧伤害，命中后敌人身上留下火星。"));
+
+		case 2:
+			return FText::FromString(TEXT(
+				"按下鼠标左键投掷雷电方块，命中后对敌人附加雷属性。\n\n"
+				"按下 F 可瞬移至方块当前所在位置。"));
+
+		case 3:
+			return FText::FromString(TEXT(
+				"按下鼠标左键投掷自然方块，命中后对敌人附加自然元素，持续造成伤害。"));
+
+		default:
+			return FText::GetEmpty();
+		}
+	}
+}
 
 
 void UCS_AbilityTipWidget::SetAbility(UCS_CubeAbilityDataAsset* InAbility)
@@ -34,134 +66,188 @@ void UCS_AbilityTipWidget::SetAbility(UCS_CubeAbilityDataAsset* InAbility)
 }
 
 
+TSharedRef<SWidget> UCS_AbilityTipWidget::RebuildWidget()
+{
+	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	{
+		BuildFantasyLayout();
+	}
+
+	return Super::RebuildWidget();
+}
+
+
 void UCS_AbilityTipWidget::NativeConstruct()
 {
 	Super::NativeConstruct();
 
-	// 控件树为空时自动搭一套默认布局，
-	// 这样"新建一个继承本类的空 WBP"就能直接用，不用手动拖控件。
+	OpenTimeSeconds = FPlatformTime::Seconds();
+
+	// 控件树为空时自动搭一套默认布局（纯 C++ 使用时走这条）
 	if (WidgetTree && !WidgetTree->RootWidget)
 	{
-		BuildDefaultLayout();
-	}
-
-	// 没指定按键时默认 Tab
-	if (!CloseKey.IsValid())
-	{
-		CloseKey = EKeys::Tab;
+		BuildFantasyLayout();
 	}
 
 	RefreshContent();
 }
 
 
-void UCS_AbilityTipWidget::BuildDefaultLayout()
+void UCS_AbilityTipWidget::NativeDestruct()
+{
+	// 兜底：如果被外部直接移除（切关、清屏），这里把暂停/输入恢复回去
+	if (ACS_PlayerController* PC = GetOwningPlayer<ACS_PlayerController>())
+	{
+		PC->PopModalUI(this);
+	}
+
+	Super::NativeDestruct();
+}
+
+
+void UCS_AbilityTipWidget::BuildFantasyLayout()
 {
 	if (!WidgetTree)
 	{
 		return;
 	}
 
-	// ---------- 根画布 ----------
-	UCanvasPanel* Root = WidgetTree->ConstructWidget<UCanvasPanel>(UCanvasPanel::StaticClass(), TEXT("RootCanvas"));
+	bLayoutBuilt = true;
+	WidgetTree->RootWidget = nullptr;
+
+	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("AbilityTipRoot"), 0.58f);
 	if (!Root)
 	{
 		return;
 	}
 	WidgetTree->RootWidget = Root;
 
-	// ---------- 居中卡片：半透明深色底，四周留白 ----------
-	UBorder* Card = WidgetTree->ConstructWidget<UBorder>(UBorder::StaticClass(), TEXT("TipCard"));
-	Card->SetBrushColor(FLinearColor(0.05f, 0.05f, 0.08f, 0.92f));
-	Card->SetPadding(FMargin(28.f));
+	USizeBox* CardSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("AbilityTipCardSize"));
+	CardSize->SetWidthOverride(780.f);
 
-	if (UCanvasPanelSlot* CardSlot = Root->AddChildToCanvas(Card))
+	if (UOverlaySlot* CardSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(CardSize)))
 	{
-		// 锚点居中，固定大小，不随分辨率拉伸
-		CardSlot->SetAnchors(FAnchors(0.5f, 0.5f));
-		CardSlot->SetAlignment(FVector2D(0.5f, 0.5f));
-		CardSlot->SetPosition(FVector2D(0.f, 0.f));
-		CardSlot->SetAutoSize(false);
-		CardSlot->SetSize(FVector2D(720.f, 340.f));
+		CardSlot->SetHorizontalAlignment(HAlign_Center);
+		CardSlot->SetVerticalAlignment(VAlign_Center);
+		CardSlot->SetPadding(FMargin(24.f));
 	}
 
-	// ---------- 卡片内竖向排列 ----------
-	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("TipColumn"));
-	Card->SetContent(Column);
+	UBorder* GoldFrame = CS::UI::MakeGoldFrame(WidgetTree, TEXT("AbilityTipGoldFrame"));
+	CardSize->SetContent(GoldFrame);
 
-	// 图标行：图标 + 标题并排
-	UHorizontalBox* HeaderRow = WidgetTree->ConstructWidget<UHorizontalBox>(UHorizontalBox::StaticClass(), TEXT("HeaderRow"));
+	UBorder* CardBackground = CS::UI::MakeCard(WidgetTree, TEXT("AbilityTipCard"),
+		FMargin(40.f, 30.f, 40.f, 24.f));
+	GoldFrame->SetContent(CardBackground);
+
+	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("AbilityTipColumn"));
+	CardBackground->SetContent(Column);
+
+	// ---------- 头部：方块色块 + 能力名 ----------
+
+	UHorizontalBox* HeaderRow = WidgetTree->ConstructWidget<UHorizontalBox>(
+		UHorizontalBox::StaticClass(), TEXT("AbilityTipHeaderRow"));
 	Column->AddChildToVerticalBox(HeaderRow);
 
-	// 64x64 固定尺寸的图标位。图标资产还没做时，RefreshContent 会把它染成能力代表色，
-	// 所以留一个可见的方块比留空更好认。
-	USizeBox* IconSize = WidgetTree->ConstructWidget<USizeBox>(USizeBox::StaticClass(), TEXT("IconSize"));
-	IconSize->SetWidthOverride(64.f);
-	IconSize->SetHeightOverride(64.f);
+	// 展示"这个方块长什么样"：一个纯色方块，颜色取能力资产上的代表色。
+	// 不靠图标是因为三个能力的图标资源还没做，色块反而最能说明"是什么颜色"。
+	USizeBox* CubeSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("AbilityCubeSize"));
+	CubeSize->SetWidthOverride(96.f);
+	CubeSize->SetHeightOverride(96.f);
 
-	IconImage = WidgetTree->ConstructWidget<UImage>(UImage::StaticClass(), TEXT("IconImage"));
-	IconSize->AddChild(IconImage);
+	UBorder* CubeFrame = CS::UI::MakeGoldFrame(WidgetTree, TEXT("AbilityCubeFrame"), 2.f);
+	CubeSize->SetContent(CubeFrame);
 
-	if (UHorizontalBoxSlot* IconSlot = HeaderRow->AddChildToHorizontalBox(IconSize))
+	CubeSwatch = WidgetTree->ConstructWidget<UBorder>(
+		UBorder::StaticClass(), TEXT("CS_AbilityCubeSwatch"));
+	CubeSwatch->SetBrushColor(FLinearColor(1.f, 0.15f, 0.05f));
+	CubeFrame->SetContent(CubeSwatch);
+
+	if (UHorizontalBoxSlot* CubeSlot = HeaderRow->AddChildToHorizontalBox(CubeSize))
 	{
-		IconSlot->SetPadding(FMargin(0.f, 0.f, 18.f, 0.f));
-		IconSlot->SetVerticalAlignment(VAlign_Center);
-		IconSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+		CubeSlot->SetPadding(FMargin(0.f, 0.f, 22.f, 0.f));
+		CubeSlot->SetVerticalAlignment(VAlign_Center);
+		CubeSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
 	}
 
-	// 标题：能力名
-	TitleText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleText"));
-	{
-		FSlateFontInfo TitleFont = TitleText->GetFont();
-		TitleFont.Size = 32;
-		TitleText->SetFont(TitleFont);
-		TitleText->SetColorAndOpacity(FSlateColor(FLinearColor::White));
-		TitleText->SetText(FText::FromString(TEXT("能力名")));
+	TitleText = CS::UI::MakeTitle(WidgetTree, TEXT("CS_AbilityTitle"),
+		FText::FromString(TEXT("能力名")), 34);
+	TitleText->SetJustification(ETextJustify::Left);
 
-		UHorizontalBoxSlot* TitleSlot = HeaderRow->AddChildToHorizontalBox(TitleText);
+	if (UHorizontalBoxSlot* TitleSlot = HeaderRow->AddChildToHorizontalBox(TitleText))
+	{
 		TitleSlot->SetVerticalAlignment(VAlign_Center);
 		TitleSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
 	}
 
-	// 分隔留白
-	USpacer* Spacer = WidgetTree->ConstructWidget<USpacer>(USpacer::StaticClass(), TEXT("Spacer"));
-	Spacer->SetSize(FVector2D(1.f, 20.f));
-	Column->AddChildToVerticalBox(Spacer);
+	// ---------- 分隔线 ----------
 
-	// 正文：用法说明，自动换行
-	DescText = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("DescText"));
+	USizeBox* Divider = CS::UI::MakeDivider(WidgetTree, TEXT("AbilityTipDivider"));
+	if (UVerticalBoxSlot* DividerSlot = Column->AddChildToVerticalBox(Divider))
 	{
-		FSlateFontInfo DescFont = DescText->GetFont();
-		DescFont.Size = 20;
-		DescText->SetFont(DescFont);
-		DescText->SetColorAndOpacity(FSlateColor(FLinearColor(0.85f, 0.85f, 0.85f, 1.f)));
-		DescText->SetAutoWrapText(true);
-		DescText->SetText(FText::FromString(TEXT("能力用法说明")));
-
-		UVerticalBoxSlot* DescSlot = Column->AddChildToVerticalBox(DescText);
-		DescSlot->SetSize(FSlateChildSize(ESlateSizeRule::Fill));
-		DescSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 12.f));
+		DividerSlot->SetPadding(FMargin(0.f, 20.f, 0.f, 20.f));
 	}
 
-	// 底部提示：告诉玩家怎么关
-	UTextBlock* Hint = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("HintText"));
+	// ---------- 说明（过长可滚） ----------
+
+	USizeBox* DescSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("AbilityTipDescSize"));
+	DescSize->SetMaxDesiredHeight(280.f);
+
+	UScrollBox* DescScroll = WidgetTree->ConstructWidget<UScrollBox>(
+		UScrollBox::StaticClass(), TEXT("AbilityTipDescScroll"));
+	DescScroll->SetScrollBarVisibility(ESlateVisibility::Collapsed);
+	DescSize->SetContent(DescScroll);
+
+	DescText = CS::UI::MakeBody(WidgetTree, TEXT("CS_AbilityDesc"),
+		FText::FromString(TEXT("能力用法说明")), 21);
+	DescScroll->AddChild(DescText);
+
+	if (UVerticalBoxSlot* DescSlot = Column->AddChildToVerticalBox(DescSize))
 	{
-		FSlateFontInfo HintFont = Hint->GetFont();
-		HintFont.Size = 16;
-		Hint->SetFont(HintFont);
-		Hint->SetColorAndOpacity(FSlateColor(FLinearColor(0.6f, 0.6f, 0.6f, 1.f)));
-		Hint->SetText(FText::FromString(TEXT("按 Tab 关闭")));
-
-		UVerticalBoxSlot* HintSlot = Column->AddChildToVerticalBox(Hint);
-		HintSlot->SetHorizontalAlignment(HAlign_Right);
-		HintSlot->SetSize(FSlateChildSize(ESlateSizeRule::Automatic));
+		DescSlot->SetPadding(FMargin(0.f));
 	}
-}
 
+	// ---------- 新组合（没有就整段折叠） ----------
 
-void UCS_AbilityTipWidget::NativeDestruct()
-{
-	Super::NativeDestruct();
+	ComboSection = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("CS_AbilityComboSection"));
+	ComboSection->SetVisibility(ESlateVisibility::Collapsed);
+
+	if (UVerticalBoxSlot* ComboSlot = Column->AddChildToVerticalBox(ComboSection))
+	{
+		ComboSlot->SetPadding(FMargin(0.f, 18.f, 0.f, 0.f));
+	}
+
+	USizeBox* ComboDivider = CS::UI::MakeDivider(WidgetTree, TEXT("AbilityComboDivider"));
+	if (UVerticalBoxSlot* ComboDividerSlot = ComboSection->AddChildToVerticalBox(ComboDivider))
+	{
+		ComboDividerSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 14.f));
+	}
+
+	UTextBlock* ComboCaption = CS::UI::MakeTitle(WidgetTree, TEXT("CS_AbilityComboCaption"),
+		FText::FromString(TEXT("新组合")), 22);
+	ComboCaption->SetJustification(ETextJustify::Left);
+	if (UVerticalBoxSlot* CaptionSlot = ComboSection->AddChildToVerticalBox(ComboCaption))
+	{
+		CaptionSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 6.f));
+	}
+
+	ComboColumn = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("CS_AbilityComboColumn"));
+	ComboSection->AddChildToVerticalBox(ComboColumn);
+
+	// ---------- 关闭提示 ----------
+
+	UTextBlock* Hint = CS::UI::MakeHint(WidgetTree, TEXT("AbilityTipHint"),
+		FText::FromString(TEXT("按 P 关闭")));
+	if (UVerticalBoxSlot* HintSlot = Column->AddChildToVerticalBox(Hint))
+	{
+		HintSlot->SetHorizontalAlignment(HAlign_Center);
+		HintSlot->SetPadding(FMargin(0.f, 16.f, 0.f, 0.f));
+	}
 }
 
 
@@ -182,26 +268,90 @@ void UCS_AbilityTipWidget::RefreshContent()
 		TitleText->SetText(Name);
 	}
 
-	// 正文：按能力编号查蓝图里配的说明
+	// 正文：按能力编号取内置说明（或蓝图里填的）
 	if (DescText)
 	{
 		DescText->SetText(ResolveDescription());
 	}
 
-	// 图标：软引用，这里才真正加载
-	if (IconImage)
+	// 方块色块：直接取能力资产上的代表色（默认能力色就是火焰橙红 / 雷电蓝紫 / 自然浅绿），
+	// 这样以后在数据资产里调色，弹窗会跟着变，不用改代码。
+	if (CubeSwatch)
+	{
+		CubeSwatch->SetBrushColor(Ability->Color);
+	}
+
+	// 图标：软引用，这里才真正加载（没有图标就留空，色块已经说明颜色）
+	if (IconImage && !Ability->Icon.IsNull())
 	{
 		if (UTexture2D* Tex = Ability->Icon.LoadSynchronous())
 		{
 			IconImage->SetBrushFromTexture(Tex, /*bMatchSize=*/false);
 		}
-
-		// 图标还没做时至少染成能力代表色，比留空好看
-		IconImage->SetColorAndOpacity(Ability->Color);
 	}
+
+	RefreshComboSection();
 
 	UE_LOG(LogCSAbilityTip, Log, TEXT("[能力说明] 展示能力 %s（编号 %d）"),
 		*GetNameSafe(Ability), Ability->GetAbilityNumber());
+}
+
+
+void UCS_AbilityTipWidget::RefreshComboSection()
+{
+	if (!IsValid(ComboSection) || !IsValid(ComboColumn) || !WidgetTree)
+	{
+		return;
+	}
+
+	ComboColumn->ClearChildren();
+	ComboSection->SetVisibility(ESlateVisibility::Collapsed);
+
+	if (!IsValid(Ability))
+	{
+		return;
+	}
+
+	ACS_PlayerController* PC = GetOwningPlayer<ACS_PlayerController>();
+	UCS_AbilityCollectionComponent* Collection = PC ? PC->GetAbilityCollection() : nullptr;
+
+	// 只算"这一格参与"的组合：这次拿到的是火，就只提它和已有方块的配合，
+	// 不把别的组合一起抖出来，玩家没拿到的东西不提前露面。
+	const TArray<FCSComboInfo> Combos =
+		CS::Guide::GetUnlockedCombos(Collection, Ability->GetSlotIndex());
+
+	if (Combos.Num() == 0)
+	{
+		return;
+	}
+
+	ComboSection->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+
+	for (const FCSComboInfo& Combo : Combos)
+	{
+		UTextBlock* TitleTextBlock = WidgetTree->ConstructWidget<UTextBlock>(
+			UTextBlock::StaticClass());
+		TitleTextBlock->SetText(Combo.Title);
+		TitleTextBlock->SetFont(CS::UI::MakeFont(19, /*bTitle=*/true, /*bOutline=*/true));
+		TitleTextBlock->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
+
+		if (UVerticalBoxSlot* TitleSlot = ComboColumn->AddChildToVerticalBox(TitleTextBlock))
+		{
+			TitleSlot->SetPadding(FMargin(0.f, 4.f, 0.f, 2.f));
+		}
+
+		UTextBlock* DescTextBlock = WidgetTree->ConstructWidget<UTextBlock>(
+			UTextBlock::StaticClass());
+		DescTextBlock->SetText(Combo.Desc);
+		DescTextBlock->SetFont(CS::UI::MakeFont(17, /*bTitle=*/false, /*bOutline=*/false));
+		DescTextBlock->SetColorAndOpacity(FSlateColor(CS::UI::BodyColor()));
+		DescTextBlock->SetAutoWrapText(true);
+
+		if (UVerticalBoxSlot* DescSlot = ComboColumn->AddChildToVerticalBox(DescTextBlock))
+		{
+			DescSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 4.f));
+		}
+	}
 }
 
 
@@ -212,28 +362,47 @@ FText UCS_AbilityTipWidget::ResolveDescription() const
 		return FText::GetEmpty();
 	}
 
-	// 按能力编号取对应文案；没填返回空，界面会显示成空白正文
-	switch (Ability->GetAbilityNumber())
+	const int32 Number = Ability->GetAbilityNumber();
+
+	const FText* BlueprintText = nullptr;
+	switch (Number)
 	{
 	case 1:
-		return FireDescription;
+		BlueprintText = &FireDescription;
+		break;
 	case 2:
-		return LightningDescription;
+		BlueprintText = &LightningDescription;
+		break;
 	case 3:
-		return NatureDescription;
+		BlueprintText = &NatureDescription;
+		break;
 	default:
 		UE_LOG(LogCSAbilityTip, Warning,
 			TEXT("[能力说明] 能力编号 %d 超出 1~3，没有对应文案"),
-			Ability->GetAbilityNumber());
+			Number);
 		return FText::GetEmpty();
 	}
+
+	// 默认用内置文案：编辑器里没法核对 WBP 字段时，至少保证玩家看到的是对的
+	if (bPreferBlueprintDescription && BlueprintText && !BlueprintText->IsEmpty())
+	{
+		return *BlueprintText;
+	}
+
+	return BuiltInDescription(Number);
 }
 
 
 FReply UCS_AbilityTipWidget::NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent)
 {
-	// 只认关闭键，其余按键不拦截，避免把 WASD 吃掉
-	if (CloseKey.IsValid() && InKeyEvent.GetKey() == CloseKey)
+	// 长按的重复事件不算按键，否则跑动中弹出的提示会被 W 的自动重复秒关
+	if (InKeyEvent.IsRepeat() || IsCloseInputBlocked())
+	{
+		return FReply::Handled();
+	}
+
+	// 所有提示统一 P 关闭；其他键不响应，避免误触
+	if (InKeyEvent.GetKey() == EKeys::P)
 	{
 		CloseTip();
 		return FReply::Handled();
@@ -243,9 +412,36 @@ FReply UCS_AbilityTipWidget::NativeOnKeyDown(const FGeometry& InGeometry, const 
 }
 
 
+FReply UCS_AbilityTipWidget::NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent)
+{
+	if (IsCloseInputBlocked())
+	{
+		// 刚弹出的防误触窗口：吃掉点击但不关闭
+		return FReply::Handled();
+	}
+
+	// 点击任意处关闭（根节点铺满屏幕，和暂停菜单一样接住鼠标）
+	CloseTip();
+	return FReply::Handled();
+}
+
+
+bool UCS_AbilityTipWidget::IsCloseInputBlocked() const
+{
+	return FPlatformTime::Seconds() - OpenTimeSeconds < 0.25;
+}
+
+
 void UCS_AbilityTipWidget::CloseTip()
 {
 	UE_LOG(LogCSAbilityTip, Log, TEXT("[能力说明] 关闭"));
+
+	// 交给控制器：它会先恢复暂停/输入，再把界面移除并清掉引用
+	if (ACS_PlayerController* PC = GetOwningPlayer<ACS_PlayerController>())
+	{
+		PC->HideAbilityTip();
+		return;
+	}
 
 	RemoveFromParent();
 }

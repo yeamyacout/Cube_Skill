@@ -34,6 +34,19 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 
+	/** 在 Slate 建好之前重建布局（WBP 设计器里的旧样式会被替换） */
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+
+	/** 奇幻风暂停面板：标题 + 继续 / 回主菜单按钮 */
+	void BuildFantasyLayout();
+
+	/** 是否用 C++ 重建奇幻风面板（关掉则用 WBP 设计器里的布局） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|Pause|Style")
+	bool bUseCppFantasyLayout = true;
+
+	/** 布局是否已经建过（RebuildWidget 可能被多次调用） */
+	bool bLayoutBuilt = false;
+
 	/** 继续游戏 */
 	UFUNCTION()
 	void HandleContinueClicked();

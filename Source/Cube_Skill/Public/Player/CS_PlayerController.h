@@ -448,6 +448,47 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|AbilityTip")
 	bool IsAbilityTipOpen() const;
 
+	// ============================================================
+	//  模态提示（剧情提示 / 能力说明共用）
+	// ============================================================
+
+	/**
+	 * 把提示界面变成模态：暂停世界 + 显示鼠标 + GameAndUI + 键盘焦点
+	 *
+	 * 为什么放在控制器统一做：
+	 *   暂停状态只能有一份。控件自己 SetGamePaused 的话，一旦界面被外部移除
+	 *   （触发盒清理、切关），世界就会永远停着，玩家只能强退。
+	 *
+	 * @return false = 已经有别的菜单/模态界面开着，调用方应该直接关掉自己
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|UI")
+	bool PushModalUI(UUserWidget* Widget);
+
+	/**
+	 * 关闭模态
+	 *
+	 * 只恢复"自己暂停的那一次"：如果进来时世界已经被别的界面暂停，
+	 * 这里不会把世界放开（否则那套界面会先失去暂停，鼠标还留在屏幕上）。
+	 * 界面本身由调用方 RemoveFromParent。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|UI")
+	void PopModalUI(UUserWidget* Widget);
+
+	/** 是否有模态提示开着 */
+	UFUNCTION(BlueprintPure, Category = "CS|UI")
+	bool IsModalUIOpen() const;
+
+	/**
+	 * 记录"刚刚关掉了一个提示"
+	 *
+	 * P 是统一的关闭键。提示控件自己处理 P 时 Slate 先收到，
+	 * 控制器的 Enhanced Input 很可能紧接着又收到同一个 P；
+	 * 不记时间戳的话，就会出现"提示刚关掉，帮助面板立刻弹出来"。
+	 * 两个提示控件关闭时都会调这里。
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|UI")
+	void NotifyTipClosed();
+
 protected:
 	/** 暂停界面控件类（填 WBP_PauseMenu 生成的类） */
 	UPROPERTY(EditDefaultsOnly, Category = "CS|Pause")
@@ -524,6 +565,16 @@ protected:
 	/** 能力说明界面实例（持有引用，防止被 GC） */
 	UPROPERTY()
 	TObjectPtr<UCS_AbilityTipWidget> AbilityTipWidget;
+
+	/** 当前模态提示控件（剧情/能力说明共用，保证同时只有一个） */
+	UPROPERTY()
+	TObjectPtr<UUserWidget> ModalWidget;
+
+	/** 这次模态有没有真的替世界按暂停：已经暂停时不重复暂停，也不负责恢复 */
+	bool bModalPausedWorld = false;
+
+	/** 最近一次提示关闭的真时间（秒）：拦住同一个 P 的第二次响应 */
+	double LastTipCloseTime = -100.0;
 
 private:
 	/** ESC 回调（Enhanced Input 与原生键绑定共用同一个签名） */

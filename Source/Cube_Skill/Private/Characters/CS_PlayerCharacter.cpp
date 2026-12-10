@@ -19,6 +19,7 @@
 #include "GameFramework/CharacterMovementComponent.h"
 #include "Materials/MaterialInterface.h"
 #include "NiagaraComponent.h"
+#include "Particles/ParticleSystemComponent.h"
 #include "TimerManager.h"
 #include "UObject/ConstructorHelpers.h"
 
@@ -1176,9 +1177,7 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 		return;
 	}
 
-	// 每颗宝石认两种名字：解析出来的那个，以及它带 "1" 的复制体。
-	// 蓝图里复制组件会自动加后缀，而本工程两套 Gem 同时存在
-	// （FireGem / FireGem1），特效挂在哪一套下面都得能认出来。
+	// 三颗宝石的名字：优先用解析出来的，取不到就用默认名
 	static const TCHAR* const DefaultGemNames[3] =
 	{
 		TEXT("FireGem"),
@@ -1186,18 +1185,49 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 		TEXT("NatureGem")
 	};
 
-	TArray<FString> SlotParents;
-	SlotParents.Reserve(6);
+	// 只有默认名还不够：蓝图里复制出来的组件会带 "1" 之类的后缀，
+	// 所以再补一组关键词（Fire / Thunder / Nature）兜底。
+	static const TCHAR* const AbilityKeywords[3] =
+	{
+		TEXT("Fire"),
+		TEXT("Thunder"),
+		TEXT("Nature")
+	};
+
+	TArray<FString> SlotNames;
+	SlotNames.SetNum(3);
 	for (int32 Index = 0; Index < 3; ++Index)
 	{
 		const UMeshComponent* Gem = AbilitySlotGems.IsValidIndex(Index) ? AbilitySlotGems[Index].Get() : nullptr;
-		const FString Base = IsValid(Gem) ? Gem->GetName() : FString(DefaultGemNames[Index]);
-		SlotParents.Add(Base);
-		SlotParents.Add(Base + TEXT("1"));
+		SlotNames[Index] = IsValid(Gem) ? Gem->GetName() : FString(DefaultGemNames[Index]);
 	}
 
+	// 「自己 + 所有祖先」拼成一条名字链：特效不一定直接挂在宝石下面，
+	// 中间可能夹着 Pivot，也可能挂在子 Actor 上。
+	auto BuildNameChain = [](const USceneComponent* InComp)
+	{
+		FString Chain;
+		for (const USceneComponent* It = InComp; It; It = It->GetAttachParent())
+		{
+			Chain += It->GetName();
+			Chain += TEXT("|");
+		}
+		return Chain;
+	};
+
+	// 候选：角色自身 + 挂着的子 Actor 上的 Niagara 组件
 	TArray<UNiagaraComponent*> NiagaraComps;
 	GetComponents<UNiagaraComponent>(NiagaraComps);
+
+	TArray<AActor*> ChildActors;
+	GetAttachedActors(ChildActors, /*bResetArray=*/true);
+	for (AActor* ChildActor : ChildActors)
+	{
+		if (IsValid(ChildActor))
+		{
+			ChildActor->GetComponents<UNiagaraComponent>(NiagaraComps);
+		}
+	}
 
 	for (UNiagaraComponent* FXComp : NiagaraComps)
 	{
@@ -1221,7 +1251,15 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 			continue;
 		}
 
-		// 顺着挂载链往上找：先撞到哪颗宝石，就归到哪一格
+		const FString NameChain = BuildNameChain(FXComp);
+
+		// 受击镜头特效也叫 Niagara（CS_CameraFX_*），别误伤
+		if (NameChain.Contains(TEXT("CameraFX"), ESearchCase::IgnoreCase))
+		{
+			continue;
+		}
+
+		// 按名字链找归属：宝石名 → 默认名 → 关键词，命中就归到第一个空位
 		for (int32 Index = 0; Index < 3; ++Index)
 		{
 			if (IsValid(AbilitySlotGemFXComps[Index]))
@@ -1229,20 +1267,11 @@ void ACS_PlayerCharacter::ResolveAbilityGemFXComps()
 				continue;
 			}
 
-			const FString& NameA = SlotParents[Index * 2];
-			const FString& NameB = SlotParents[Index * 2 + 1];
-
-			bool bMatched = false;
-			for (USceneComponent* Parent = FXComp->GetAttachParent(); Parent; Parent = Parent->GetAttachParent())
-			{
-				const FString ParentName = Parent->GetName();
-				if (ParentName.Equals(NameA, ESearchCase::IgnoreCase)
-					|| ParentName.Equals(NameB, ESearchCase::IgnoreCase))
-				{
-					bMatched = true;
-					break;
-				}
-			}
+			const bool bMatched =
+				NameChain.Contains(SlotNames[Index], ESearchCase::IgnoreCase)
+				|| NameChain.Contains(FString(DefaultGemNames[Index]), ESearchCase::IgnoreCase)
+				|| (NameChain.Contains(TEXT("Gem"), ESearchCase::IgnoreCase)
+					&& NameChain.Contains(FString(AbilityKeywords[Index]), ESearchCase::IgnoreCase));
 
 			if (bMatched)
 			{
@@ -1266,6 +1295,36 @@ void ACS_PlayerCharacter::RefreshAbilityGemFX()
 	}
 
 	ResolveAbilityGemFXComps();
+
+	// 一次性诊断：确认三格都映射到了组件。排查完可以删掉这一段。
+	static bool bLoggedGemFXMapping = false;
+	if (!bLoggedGemFXMapping)
+	{
+		bLoggedGemFXMapping = true;
+
+		TArray<UNiagaraComponent*> AllNiagara;
+		GetComponents<UNiagaraComponent>(AllNiagara);
+
+		UE_LOG(LogTemp, Warning, TEXT("[GemFX] 角色上 Niagara 组件 %d 个"), AllNiagara.Num());
+		for (UNiagaraComponent* FXComp : AllNiagara)
+		{
+			if (IsValid(FXComp))
+			{
+				UE_LOG(LogTemp, Warning, TEXT("[GemFX]   %s ← 父级 %s"),
+					*FXComp->GetName(), *GetNameSafe(FXComp->GetAttachParent()));
+			}
+		}
+
+		TArray<UParticleSystemComponent*> AllCascade;
+		GetComponents<UParticleSystemComponent>(AllCascade);
+		UE_LOG(LogTemp, Warning, TEXT("[GemFX] 角色上 Cascade 组件 %d 个（若这里有、上面却是 0，说明挂的不是 Niagara）"),
+			AllCascade.Num());
+
+		UE_LOG(LogTemp, Warning, TEXT("[GemFX] 映射 0=%s 1=%s 2=%s"),
+			*GetNameSafe(AbilitySlotGemFXComps[0].Get()),
+			*GetNameSafe(AbilitySlotGemFXComps[1].Get()),
+			*GetNameSafe(AbilitySlotGemFXComps[2].Get()));
+	}
 
 	const int32 SelectedIndex = Collection->GetSelectedSlotIndex();
 

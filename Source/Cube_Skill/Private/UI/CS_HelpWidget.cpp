@@ -5,6 +5,7 @@
 
 #include "Blueprint/WidgetTree.h"
 #include "Components/Border.h"
+#include "Components/CS_AbilityCollectionComponent.h"
 #include "Components/Overlay.h"
 #include "Components/OverlaySlot.h"
 #include "Components/ScrollBox.h"
@@ -12,7 +13,10 @@
 #include "Components/TextBlock.h"
 #include "Components/VerticalBox.h"
 #include "Components/VerticalBoxSlot.h"
+#include "Player/CS_PlayerController.h"
 #include "Styling/CoreStyle.h"
+#include "UI/CS_ElementGuide.h"
+#include "UI/CS_UIFantasy.h"
 
 UCS_HelpWidget::UCS_HelpWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -33,40 +37,132 @@ TArray<FCSHelpSection> UCS_HelpWidget::MakeDefaultSections()
 	};
 
 	AddSectionText(TEXT("移动与视角"),
-		TEXT("WASD 移动，空格跳跃，移动鼠标转动视角。"));
+		TEXT("使用 WASD 移动，空格跳跃，移动鼠标调整视角。"));
 
 	AddSectionText(TEXT("丢出方块（鼠标左键）"),
-		TEXT("左键朝准心方向丢出手中的方块。方块可以把敌人推开，但不会直接击杀，"
-			 "需要靠推挤、地形或其他效果处理敌人。"));
+		TEXT("按下鼠标左键，朝准心方向投掷当前方块。基础方块可将敌人推开，不造成直接伤害。"));
 
 	AddSectionText(TEXT("方块自动飞回"),
-		TEXT("方块撞到墙、或者离玩家太远时，会自动飞回手中。"
-			 "同一时间只能有一个方块在外面，回收之后才能再丢。"));
+		TEXT("方块碰撞墙体或距离玩家过远时，将自动飞回手中。"
+			 "同一时间仅允许一个方块处于投掷状态，回收后方可再次投掷。"));
 
-	AddSectionText(TEXT("切换能力方块（1 / 2 / 3）"),
-		TEXT("1 = 火，2 = 雷电，3 = 自然。按 T 在「基础方块」和「上次选中的能力方块」之间来回切换。"
-			 "右下角的方块图标显示当前拥有的能力，颜色对应能力种类。"));
+	AddSectionText(TEXT("切换方块（T）"),
+		TEXT("按下 T 切回基础方块；再次按下则返回上次选中的能力方块。"
+			 "能力方块通过击败敌人或拾取获得。"));
 
 	AddSectionText(TEXT("旋转方块（Q / E）"),
-		TEXT("Q 向前翻 90°，E 向右翻 90°。方块朝向决定能力从哪一面释放，"
-			 "选中能力时对应的一面会显示粒子特效。"));
-
-	AddSectionText(TEXT("击杀夺取能力"),
-		TEXT("击败敌人可以夺取它的能力，被夺取的能力按方块颜色区分。"
-			 "也可以直接走进场景里的能力拾取物取得能力。"));
-
-	AddSectionText(TEXT("雷电瞬移（F）"),
-		TEXT("当前方块是雷电方块时，按 F 瞬移到方块所在位置。"));
+		TEXT("使用 Q/E 翻转方块，改变能力释放的方向。"));
 
 	AddSectionText(TEXT("检查点"),
-		TEXT("走进检查点范围会记录复活位置，死亡后从最近的检查点复活。"
-			 "站在检查点里会出现提示，按提示的按键可以恢复生命。"));
+		TEXT("进入检查点范围将记录复活位置，死亡后从最近的检查点复活。"
+			 "停留于检查点范围内会出现提示，按下提示按键可恢复生命。"));
 
 	AddSectionText(TEXT("界面说明"),
-		TEXT("P 打开 / 关闭这份帮助（打开时游戏暂停），ESC 打开暂停菜单。"));
+		TEXT("按 P 关闭提示或开关帮助（帮助打开时游戏暂停），按 ESC 打开暂停菜单。"));
 
 	return Result;
 }
+
+TSharedRef<SWidget> UCS_HelpWidget::RebuildWidget()
+{
+	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	{
+		BuildFantasyLayout();
+	}
+
+	return Super::RebuildWidget();
+}
+
+
+void UCS_HelpWidget::BuildFantasyLayout()
+{
+	if (!WidgetTree)
+	{
+		return;
+	}
+
+	bLayoutBuilt = true;
+	WidgetTree->RootWidget = nullptr;
+
+	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("HelpRoot"), 0.78f);
+	if (!Root)
+	{
+		return;
+	}
+	WidgetTree->RootWidget = Root;
+
+	USizeBox* PanelSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("HelpPanelSize"));
+	PanelSize->SetWidthOverride(1120.f);
+	PanelSize->SetMaxDesiredHeight(780.f);
+
+	if (UOverlaySlot* PanelSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(PanelSize)))
+	{
+		PanelSlot->SetHorizontalAlignment(HAlign_Center);
+		PanelSlot->SetVerticalAlignment(VAlign_Center);
+		PanelSlot->SetPadding(FMargin(32.f));
+	}
+
+	UBorder* GoldFrame = CS::UI::MakeGoldFrame(WidgetTree, TEXT("HelpGoldFrame"));
+	PanelSize->SetContent(GoldFrame);
+
+	UBorder* CardBackground = CS::UI::MakeCard(WidgetTree, TEXT("HelpCardBackground"),
+		FMargin(48.f, 34.f, 48.f, 26.f));
+	GoldFrame->SetContent(CardBackground);
+
+	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("HelpColumn"));
+	CardBackground->SetContent(Column);
+
+	USizeBox* Diamond = CS::UI::MakeDiamond(WidgetTree, TEXT("HelpDiamond"));
+	if (UVerticalBoxSlot* DiamondSlot = Column->AddChildToVerticalBox(Diamond))
+	{
+		DiamondSlot->SetHorizontalAlignment(HAlign_Center);
+		DiamondSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 14.f));
+	}
+
+	TitleTextBlock = CS::UI::MakeTitle(WidgetTree, TEXT("CS_HelpTitle"),
+		FText::FromString(TEXT("操作与玩法说明")), 40);
+	if (UVerticalBoxSlot* TitleSlot = Column->AddChildToVerticalBox(TitleTextBlock))
+	{
+		TitleSlot->SetHorizontalAlignment(HAlign_Fill);
+		TitleSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
+	}
+
+	USizeBox* Divider = CS::UI::MakeDivider(WidgetTree, TEXT("HelpDivider"));
+	if (UVerticalBoxSlot* DividerSlot = Column->AddChildToVerticalBox(Divider))
+	{
+		DividerSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 20.f));
+	}
+
+	// 滚动区限高：条目多的时候滚动，而不是把面板撑出屏幕
+	USizeBox* ScrollSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("HelpScrollSize"));
+	ScrollSize->SetMaxDesiredHeight(560.f);
+
+	ContentScrollBox = WidgetTree->ConstructWidget<UScrollBox>(
+		UScrollBox::StaticClass(), TEXT("CS_HelpScroll"));
+	ContentScrollBox->SetScrollBarVisibility(ESlateVisibility::Visible);
+	ScrollSize->SetContent(ContentScrollBox);
+
+	ContentBox = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("CS_HelpContent"));
+	ContentScrollBox->AddChild(ContentBox);
+
+	if (UVerticalBoxSlot* ScrollSlot = Column->AddChildToVerticalBox(ScrollSize))
+	{
+		ScrollSlot->SetPadding(FMargin(0.f));
+	}
+
+	UTextBlock* Footer = CS::UI::MakeHint(WidgetTree, TEXT("HelpFooter"),
+		FText::FromString(TEXT("按 P 关闭")));
+	if (UVerticalBoxSlot* FooterSlot = Column->AddChildToVerticalBox(Footer))
+	{
+		FooterSlot->SetHorizontalAlignment(HAlign_Center);
+		FooterSlot->SetPadding(FMargin(0.f, 18.f, 0.f, 0.f));
+	}
+}
+
 
 void UCS_HelpWidget::NativeConstruct()
 {
@@ -109,22 +205,38 @@ void UCS_HelpWidget::RefreshContent()
 	ContentBox->ClearChildren();
 
 	// Sections 被清空时回落到内置文案：宁可显示默认内容，也不要弹出一个空面板
-	TArray<FCSHelpSection> FallbackSections;
-	const TArray<FCSHelpSection>* Source = &Sections;
-	if (Source->Num() == 0)
+	TArray<FCSHelpSection> Rows = Sections.Num() > 0 ? Sections : MakeDefaultSections();
+
+	// 元素配合只列"已经拿到的"：没获得的方块和组合一个字都不出现，
+	// 玩家在哪一关拿到第二块方块，才会看到对应的那一条。
+	if (const ACS_PlayerController* PC = GetOwningPlayer<ACS_PlayerController>())
 	{
-		FallbackSections = MakeDefaultSections();
-		Source = &FallbackSections;
+		const TArray<FCSComboInfo> Combos =
+			CS::Guide::GetUnlockedCombos(PC->GetAbilityCollection());
+
+		for (const FCSComboInfo& Combo : Combos)
+		{
+			FCSHelpSection& Row = Rows.AddDefaulted_GetRef();
+			Row.Title = Combo.Title;
+			Row.Body = Combo.Desc;
+		}
+
+		// 只有真的解锁了组合才出现这个小标题，否则整段都不存在
+		if (Combos.Num() > 0)
+		{
+			FCSHelpSection& Header = Rows.InsertDefaulted_GetRef(Rows.Num() - Combos.Num());
+			Header.Title = FText::FromString(TEXT("元素配合"));
+		}
 	}
 
-	for (const FCSHelpSection& Section : *Source)
+	for (const FCSHelpSection& Section : Rows)
 	{
 		if (!Section.Title.IsEmpty())
 		{
 			UTextBlock* SectionTitle = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
 			SectionTitle->SetText(Section.Title);
-			SectionTitle->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 20));
-			SectionTitle->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 0.84f, 0.36f, 1.f)));
+			SectionTitle->SetFont(CS::UI::MakeFont(20, /*bTitle=*/true, /*bOutline=*/true));
+			SectionTitle->SetColorAndOpacity(FSlateColor(CS::UI::Gold()));
 
 			if (UVerticalBoxSlot* TitleSlot = ContentBox->AddChildToVerticalBox(SectionTitle))
 			{
@@ -136,8 +248,8 @@ void UCS_HelpWidget::RefreshContent()
 		{
 			UTextBlock* SectionBody = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass());
 			SectionBody->SetText(Section.Body);
-			SectionBody->SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 17));
-			SectionBody->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 1.f, 1.f, 0.9f)));
+			SectionBody->SetFont(CS::UI::MakeFont(17, /*bTitle=*/false, /*bOutline=*/false));
+			SectionBody->SetColorAndOpacity(FSlateColor(CS::UI::BodyColor()));
 			// 中文长句不换行会被裁掉，必须打开自动换行
 			SectionBody->SetAutoWrapText(true);
 
@@ -184,7 +296,7 @@ void UCS_HelpWidget::BuildDefaultLayout()
 	UVerticalBox* PanelColumn = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("PanelColumn"));
 	PanelBackground->SetContent(PanelColumn);
 
-	TitleTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleTextBlock"));
+	TitleTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CS_HelpTitle"));
 	TitleTextBlock->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 28));
 	TitleTextBlock->SetColorAndOpacity(FSlateColor(FLinearColor::White));
 	TitleTextBlock->SetJustification(ETextJustify::Center);
@@ -193,7 +305,7 @@ void UCS_HelpWidget::BuildDefaultLayout()
 		TitleSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 10.f));
 	}
 
-	ContentScrollBox = WidgetTree->ConstructWidget<UScrollBox>(UScrollBox::StaticClass(), TEXT("ContentScrollBox"));
+	ContentScrollBox = WidgetTree->ConstructWidget<UScrollBox>(UScrollBox::StaticClass(), TEXT("CS_HelpScroll"));
 	ContentScrollBox->SetScrollBarVisibility(ESlateVisibility::Visible);
 	if (UVerticalBoxSlot* ScrollSlot = PanelColumn->AddChildToVerticalBox(ContentScrollBox))
 	{
@@ -202,7 +314,7 @@ void UCS_HelpWidget::BuildDefaultLayout()
 		ScrollSlot->SetPadding(FMargin(0.f, 0.f, 12.f, 0.f));
 	}
 
-	ContentBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("ContentBox"));
+	ContentBox = WidgetTree->ConstructWidget<UVerticalBox>(UVerticalBox::StaticClass(), TEXT("CS_HelpContent"));
 	ContentScrollBox->AddChild(ContentBox);
 
 	UTextBlock* FooterTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("FooterTextBlock"));

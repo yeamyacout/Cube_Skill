@@ -14,6 +14,7 @@
 #include "Components/VerticalBoxSlot.h"
 #include "Player/CS_PlayerController.h"
 #include "Styling/CoreStyle.h"
+#include "UI/CS_UIFantasy.h"
 
 UCS_VictoryWidget::UCS_VictoryWidget(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer)
@@ -22,6 +23,103 @@ UCS_VictoryWidget::UCS_VictoryWidget(const FObjectInitializer& ObjectInitializer
 	TitleText = FText::FromString(TEXT("胜  利"));
 	DefaultMessage = FText::FromString(TEXT("你已击败本关的 BOSS。"));
 }
+
+TSharedRef<SWidget> UCS_VictoryWidget::RebuildWidget()
+{
+	if (bUseCppFantasyLayout && !bLayoutBuilt && WidgetTree && !IsDesignTime())
+	{
+		BuildFantasyLayout();
+	}
+
+	return Super::RebuildWidget();
+}
+
+
+void UCS_VictoryWidget::BuildFantasyLayout()
+{
+	if (!WidgetTree)
+	{
+		return;
+	}
+
+	bLayoutBuilt = true;
+	WidgetTree->RootWidget = nullptr;
+
+	UOverlay* Root = CS::UI::MakeModalRoot(WidgetTree, TEXT("VictoryRoot"), 0.78f);
+	if (!Root)
+	{
+		return;
+	}
+	WidgetTree->RootWidget = Root;
+
+	USizeBox* PanelSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("VictoryPanelSize"));
+	PanelSize->SetWidthOverride(860.f);
+	PanelSize->SetMaxDesiredHeight(680.f);
+
+	if (UOverlaySlot* PanelSlot = Cast<UOverlaySlot>(Root->AddChildToOverlay(PanelSize)))
+	{
+		PanelSlot->SetHorizontalAlignment(HAlign_Center);
+		PanelSlot->SetVerticalAlignment(VAlign_Center);
+		PanelSlot->SetPadding(FMargin(32.f));
+	}
+
+	UBorder* GoldFrame = CS::UI::MakeGoldFrame(WidgetTree, TEXT("VictoryGoldFrame"));
+	PanelSize->SetContent(GoldFrame);
+
+	UBorder* CardBackground = CS::UI::MakeCard(WidgetTree, TEXT("VictoryCardBackground"),
+		FMargin(48.f, 36.f, 48.f, 30.f));
+	GoldFrame->SetContent(CardBackground);
+
+	UVerticalBox* Column = WidgetTree->ConstructWidget<UVerticalBox>(
+		UVerticalBox::StaticClass(), TEXT("VictoryColumn"));
+	CardBackground->SetContent(Column);
+
+	USizeBox* Diamond = CS::UI::MakeDiamond(WidgetTree, TEXT("VictoryDiamond"));
+	if (UVerticalBoxSlot* DiamondSlot = Column->AddChildToVerticalBox(Diamond))
+	{
+		DiamondSlot->SetHorizontalAlignment(HAlign_Center);
+		DiamondSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
+	}
+
+	TitleTextBlock = CS::UI::MakeTitle(WidgetTree, TEXT("CS_VictoryTitle"),
+		FText::FromString(TEXT("胜  利")), 46);
+	if (UVerticalBoxSlot* TitleSlot = Column->AddChildToVerticalBox(TitleTextBlock))
+	{
+		TitleSlot->SetHorizontalAlignment(HAlign_Fill);
+		TitleSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 16.f));
+	}
+
+	USizeBox* Divider = CS::UI::MakeDivider(WidgetTree, TEXT("VictoryDivider"));
+	if (UVerticalBoxSlot* DividerSlot = Column->AddChildToVerticalBox(Divider))
+	{
+		DividerSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 22.f));
+	}
+
+	MessageTextBlock = CS::UI::MakeBody(WidgetTree, TEXT("CS_VictoryMessage"),
+		FText::GetEmpty(), 22);
+	MessageTextBlock->SetJustification(ETextJustify::Center);
+	if (UVerticalBoxSlot* MessageSlot = Column->AddChildToVerticalBox(MessageTextBlock))
+	{
+		MessageSlot->SetPadding(FMargin(0.f, 0.f, 0.f, 28.f));
+	}
+
+	// 按钮固定 320x64，长短不一的文案不会把按钮撑变形
+	USizeBox* ButtonSize = WidgetTree->ConstructWidget<USizeBox>(
+		USizeBox::StaticClass(), TEXT("VictoryButtonSize"));
+	ButtonSize->SetWidthOverride(320.f);
+	ButtonSize->SetHeightOverride(64.f);
+
+	ReturnButton = CS::UI::MakeButton(WidgetTree, TEXT("CS_VictoryReturn"),
+		FText::FromString(TEXT("返回主界面")), 24);
+	ButtonSize->SetContent(ReturnButton);
+
+	if (UVerticalBoxSlot* ButtonSlot = Column->AddChildToVerticalBox(ButtonSize))
+	{
+		ButtonSlot->SetHorizontalAlignment(HAlign_Center);
+	}
+}
+
 
 void UCS_VictoryWidget::NativeConstruct()
 {
@@ -141,7 +239,7 @@ void UCS_VictoryWidget::BuildDefaultLayout()
 	PanelBackground->SetContent(PanelColumn);
 
 	// ---------- 标题 ----------
-	TitleTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("TitleTextBlock"));
+	TitleTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CS_VictoryTitle"));
 	TitleTextBlock->SetFont(FCoreStyle::GetDefaultFontStyle("Bold", 44));
 	TitleTextBlock->SetColorAndOpacity(FSlateColor(FLinearColor(1.f, 0.84f, 0.36f, 1.f)));
 	TitleTextBlock->SetJustification(ETextJustify::Center);
@@ -151,7 +249,7 @@ void UCS_VictoryWidget::BuildDefaultLayout()
 	}
 
 	// ---------- 正文 ----------
-	MessageTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("MessageTextBlock"));
+	MessageTextBlock = WidgetTree->ConstructWidget<UTextBlock>(UTextBlock::StaticClass(), TEXT("CS_VictoryMessage"));
 	MessageTextBlock->SetFont(FCoreStyle::GetDefaultFontStyle("Regular", 20));
 	MessageTextBlock->SetColorAndOpacity(FSlateColor(FLinearColor::White));
 	MessageTextBlock->SetJustification(ETextJustify::Center);
@@ -174,7 +272,7 @@ void UCS_VictoryWidget::BuildDefaultLayout()
 		ButtonSlot->SetHorizontalAlignment(HAlign_Center);
 	}
 
-	ReturnButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("ReturnButton"));
+	ReturnButton = WidgetTree->ConstructWidget<UButton>(UButton::StaticClass(), TEXT("CS_VictoryReturn"));
 	ReturnButton->SetBackgroundColor(FLinearColor(0.16f, 0.32f, 0.55f, 1.f));
 	ButtonSizeBox->AddChild(ReturnButton);
 

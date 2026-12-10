@@ -10,21 +10,24 @@ class UCS_CubeAbilityDataAsset;
 class UTextBlock;
 class UImage;
 class UWidget;
+class UBorder;
+class USizeBox;
+class UVerticalBox;
 
 /**
  * 能力说明界面
  *
- * 拾取能力后弹出来告诉玩家这个能力怎么用，按 Tab 关闭。
+ * 拾取能力后弹出来告诉玩家这个能力怎么用。
+ *
+ * 为什么改成模态（暂停 + 鼠标 + P 关闭）：
+ *   以前是"不暂停、Tab 关闭"，但提示出现时鼠标仍是锁定/隐藏的，
+ *   界面却让人点按钮，操作上自相矛盾。现在统一成和暂停菜单一样的模态：
+ *   世界暂停、显示鼠标、键盘焦点在卡片上，任意键或点任意处关闭。
  *
  * 内容怎么定：
  *   蓝图里放几个 TextBlock / Image，变量名对上（TitleText / DescText / IconImage），
- *   本类会自动填数据；布局和样式完全由蓝图决定。
- *   想把三种能力的说明都写死在蓝图里也行——只要不填这些控件名，
- *   本类就不碰它们，直接显示蓝图里设计好的静态内容。
- *
- * 为什么不暂停游戏：
- *   拾取能力是战斗中的常见事件，暂停会打断节奏。
- *   控件本身不接收输入焦点（SetIsFocusable=false），玩家可以边看边动。
+ *   本类会自动填数据。默认会用 C++ 重建一套奇幻风卡片（bUseCppFantasyLayout），
+ *   想完全用设计器的布局就把这个开关关掉。
  */
 UCLASS()
 class CUBE_SKILL_API UCS_AbilityTipWidget : public UUserWidget
@@ -44,7 +47,7 @@ public:
 	UFUNCTION(BlueprintPure, Category = "CS|AbilityTip")
 	UCS_CubeAbilityDataAsset* GetAbility() const { return Ability; }
 
-	/** 关闭本界面（Tab 或点按钮都可以调） */
+	/** 关闭本界面（P 键、点击任意处或蓝图调都可以） */
 	UFUNCTION(BlueprintCallable, Category = "CS|AbilityTip")
 	void CloseTip();
 
@@ -52,13 +55,14 @@ protected:
 	virtual void NativeConstruct() override;
 	virtual void NativeDestruct() override;
 
-	/**
-	 * 搭默认说明界面（半透明面板 + 图标 + 标题 + 正文 + 底部提示）
-	 *
-	 * 只在控件树完全为空时调用：新建一个继承本类的空 WBP 就能直接跑起来。
-	 * 想自定义样式就在设计器里放控件，这里不会再插手。
-	 */
-	void BuildDefaultLayout();
+	/** 在 Slate 建好之前重建布局（WBP 设计器里的旧样式会被替换） */
+	virtual TSharedRef<SWidget> RebuildWidget() override;
+
+	/** 奇幻风卡片布局：方块色块 + 标题 + 说明 + 新组合 + 关闭提示 */
+	void BuildFantasyLayout();
+
+	/** 按"本次新到的能力"刷新「新组合」段；没有新组合就整段折叠 */
+	void RefreshComboSection();
 
 	/**
 	 * 按能力刷新界面
@@ -68,8 +72,15 @@ protected:
 	UFUNCTION(BlueprintCallable, Category = "CS|AbilityTip")
 	void RefreshContent();
 
-	/** 按 Tab 关闭 */
+	/** 任意键关闭（提示是模态的，和暂停菜单一样锁输入） */
 	virtual FReply NativeOnKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
+
+	/** 点击任意处关闭 */
+	virtual FReply NativeOnMouseButtonDown(const FGeometry& InGeometry, const FPointerEvent& InMouseEvent) override;
+
+	/** 是否用 C++ 重建奇幻风卡片（关掉则用 WBP 设计器里的布局） */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|AbilityTip|Style")
+	bool bUseCppFantasyLayout = true;
 
 	// ---------- 蓝图可绑定的控件（全部可选） ----------
 
@@ -84,6 +95,18 @@ protected:
 	/** 图标 */
 	UPROPERTY(meta = (BindWidgetOptional))
 	TObjectPtr<UImage> IconImage;
+
+	/** 方块颜色预览（内层色块，外层金框由 CubeFrame 提供） */
+	UPROPERTY()
+	TObjectPtr<UBorder> CubeSwatch;
+
+	/** 「新组合」整段容器；没有新组合时折叠 */
+	UPROPERTY()
+	TObjectPtr<UVerticalBox> ComboSection;
+
+	/** 「新组合」条目容器 */
+	UPROPERTY()
+	TObjectPtr<UVerticalBox> ComboColumn;
 
 	// ---------- 配置 ----------
 
@@ -106,15 +129,32 @@ protected:
 		meta = (MultiLine = true))
 	FText NatureDescription;
 
-	/** 关闭按键 */
-	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|AbilityTip")
-	FKey CloseKey;
+	/**
+	 * 是否优先用蓝图里填的说明
+	 *
+	 * 默认 false：用构造函数里的内置文案。
+	 * 原因是编辑器没开的时候 WBP 里填的内容没法核对，
+	 * 一旦某个字段是空的或者留着旧句子，弹窗就会显示错文案；
+	 * 内置文案保证任何情况下看到的内容都是对的。
+	 * 以后想在蓝图里改，把这里勾上、三个字段填好即可。
+	 */
+	UPROPERTY(EditDefaultsOnly, BlueprintReadWrite, Category = "CS|AbilityTip|Text")
+	bool bPreferBlueprintDescription = false;
 
 private:
 	/** 本次要展示的能力 */
 	UPROPERTY()
 	TObjectPtr<UCS_CubeAbilityDataAsset> Ability;
 
+	/** 布局是否已经建过（RebuildWidget 可能被多次调用） */
+	bool bLayoutBuilt = false;
+
+	/** 弹出时刻（真时间）：刚弹时忽略 0.25 秒内的输入，防止拾取瞬间的手速把提示关掉 */
+	double OpenTimeSeconds = 0.0;
+
 	/** 取该能力对应的说明文字；没配就返回空 */
 	FText ResolveDescription() const;
+
+	/** 刚弹出的 0.25 秒内不响应关闭输入 */
+	bool IsCloseInputBlocked() const;
 };
