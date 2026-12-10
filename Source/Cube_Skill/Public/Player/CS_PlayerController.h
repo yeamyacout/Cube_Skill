@@ -14,6 +14,7 @@ class UInputMappingContext;
 class UInputComponent;
 class UEnhancedInputComponent;
 class ACS_CubeProjectile;
+class ACS_PlayerCharacter;
 class UCS_CubeRotationComponent;
 class UCS_AbilityCollectionComponent;
 class ACS_EnemyCharacter;
@@ -297,6 +298,19 @@ public:
 private:
 	/** 真正生成并发射方块（相机前方） */
 	void SpawnProjectile();
+
+	/** 飞行方块销毁时把手上的展示方块重新显示出来 */
+	UFUNCTION()
+	void HandleActiveProjectileDestroyed(AActor* DestroyedActor);
+
+	/** 丢出成功后藏起手上的展示网格，并锁住 E/Q */
+	void SuppressHeldCubeVisual();
+
+	/** 飞行方块没了（飞回、超时、关卡结束）时恢复手上的展示网格 */
+	void RestoreHeldCubeVisual();
+
+	/** 被藏起展示网格的那个角色；复活换成新 Pawn 时不能把显示写到别人身上 */
+	TWeakObjectPtr<ACS_PlayerCharacter> HeldCubeVisualOwner;
 
 	/**
 	 * 贴脸发射时要直接命中的敌人

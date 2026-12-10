@@ -822,6 +822,12 @@ void ACS_PlayerController::SpawnProjectile()
 	{
 		ActiveProjectile = NewProjectile;
 
+		// 手上的展示网格从这一刻起看不见，E/Q 也锁住。
+		// 等飞行方块 Destroy（飞回身边、超时或丢失）再恢复，
+		// 不在开始回收时恢复，否则回程中会同时看到两块方块。
+		NewProjectile->OnDestroyed.AddDynamic(this, &ACS_PlayerController::HandleActiveProjectileDestroyed);
+		SuppressHeldCubeVisual();
+
 		// ---------- 把手上方块的翻转写进方块自身朝向 ----------
 		// 自然方块的攻击判定挂在"左右两个面"上，两面方向取自方块【自身坐标系】。
 		// 所以这里把玩家的翻转姿态直接作用到方块自己的旋转上：
@@ -857,6 +863,38 @@ bool ACS_PlayerController::HasActiveProjectile() const
 ACS_CubeProjectile* ACS_PlayerController::GetActiveProjectile() const
 {
 	return ActiveProjectile.Get();
+}
+
+void ACS_PlayerController::HandleActiveProjectileDestroyed(AActor* DestroyedActor)
+{
+	// 飞行方块已经没了（飞回身边会 Destroy，超时、卡死、丢主人也一样）。
+	// 这时才把手上的展示网格打开，避免回程中出现两块方块。
+	if (DestroyedActor == ActiveProjectile.Get() || !ActiveProjectile.IsValid())
+	{
+		RestoreHeldCubeVisual();
+	}
+}
+
+void ACS_PlayerController::SuppressHeldCubeVisual()
+{
+	ACS_PlayerCharacter* PlayerCharacter = Cast<ACS_PlayerCharacter>(GetPawn());
+	if (!IsValid(PlayerCharacter))
+	{
+		return;
+	}
+
+	HeldCubeVisualOwner = PlayerCharacter;
+	PlayerCharacter->SetHeldCubeVisualSuppressed(true);
+}
+
+void ACS_PlayerController::RestoreHeldCubeVisual()
+{
+	if (ACS_PlayerCharacter* PlayerCharacter = HeldCubeVisualOwner.Get())
+	{
+		PlayerCharacter->SetHeldCubeVisualSuppressed(false);
+	}
+
+	HeldCubeVisualOwner = nullptr;
 }
 
 // ==================== 方块翻转 ====================
@@ -959,6 +997,14 @@ void ACS_PlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 	{
 		FSlateApplication::Get().OnApplicationActivationStateChanged().RemoveAll(this);
 	}
+
+	// 关卡卸载时飞行方块可能比控制器晚销毁。先摘掉委托再恢复显示，
+	// 否则手上的方块会一直藏着，而随后的 OnDestroyed 也找不到这个控制器。
+	if (ACS_CubeProjectile* Cube = ActiveProjectile.Get())
+	{
+		Cube->OnDestroyed.RemoveDynamic(this, &ACS_PlayerController::HandleActiveProjectileDestroyed);
+	}
+	RestoreHeldCubeVisual();
 
 	Super::EndPlay(EndPlayReason);
 }

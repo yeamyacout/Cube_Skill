@@ -11,6 +11,13 @@ class UCameraComponent;
 class USpringArmComponent;
 class USceneComponent;
 class UMeshComponent;
+
+/** 丢出前某个展示组件自己的隐藏标记。收回时按组件还原，避免把未解锁宝石一起打开。 */
+struct FCSHeldCubeHiddenState
+{
+	TWeakObjectPtr<USceneComponent> Component;
+	bool bWasHiddenInGame = false;
+};
 class UCS_HealthComponent;
 class UCS_CubeRotationComponent;
 class UCS_AbilityCollectionComponent;
@@ -39,6 +46,9 @@ protected:
 
 	/** 把当前显示朝向写给显示部件 */
 	void ApplyDisplayRotation();
+
+	/** 收集展示根和它下面的全部子组件。Cube 自己没有网格，主模型在子级。 */
+	void CollectHeldCubeVisuals(USceneComponent* Component, TArray<USceneComponent*>& OutComponents) const;
 
 	/** 没手动指定显示部件时，按 Tag / 唯一网格自动找 */
 	void ResolveDisplayTarget();
@@ -96,6 +106,17 @@ public:
 	 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube")
 	TObjectPtr<USceneComponent> CubeDisplayMesh;
+
+	/**
+	 * 丢出期间藏起手上的展示方块，并关掉 E/Q
+	 *
+	 * Cube 自己往往没有网格，看得见的模型挂在它下面。
+	 * 这里会连同所有子组件一起藏；Pan 上的属性圆盘不是它的子组件，不受影响。
+	 * 每个组件按自己原来的隐藏标记恢复，未解锁的宝石不会被强制打开。
+	 * 丢出前已经按下、还在播的那次翻转会播完；丢出之后的新按键直接丢掉。
+	 * 飞行方块销毁（飞回身边）后再打开，朝向就是丢出时已经决定的那一面。
+	 */
+	void SetHeldCubeVisualSuppressed(bool bSuppressed);
 
 	/** 显示刷新间隔（秒），默认 1/60 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|Cube", meta = (ClampMin = "0.001"))
@@ -248,6 +269,12 @@ private:
 
 	/** 显示刷新用的定时器；动画结束即清空 */
 	FTimerHandle DisplayTimerHandle;
+
+	/** 手上展示方块是否因丢出而被藏起，避免重复开关把原来的隐藏状态写丢 */
+	bool bHeldCubeVisualSuppressed = false;
+
+	/** 藏起来之前每个组件自己的 Hidden in Game，收回时逐个还回去 */
+	TArray<FCSHeldCubeHiddenState> HeldCubeHiddenStates;
 
 	// ---------- 属性 UI 旋转状态 ----------
 
