@@ -237,6 +237,10 @@ ACS_AbilityPickup* ACS_EnemyCharacter::SpawnDeathPickup()
 	Pickup->FinishSpawning(SpawnTM, /*bIsDefaultTransform=*/false, /*InstanceDataCache=*/nullptr,
 		ESpawnActorScaleMethod::MultiplyWithRoot);
 
+	// 天雷之类死在半空时，生成点在脚底上方，方块会停在空中。
+	// 离地够远才竖直下落，地上死亡的高度差不够，保持原地。
+	Pickup->StartDropToGround(DeathPickupHeightOffset);
+
 	UE_LOG(LogCSAbilityGrant, Log, TEXT("%s 死亡，在 %s 掉落拾取物（能力 %s）"),
 		*GetName(), *SpawnLocation.ToCompactString(), *GetNameSafe(GrantedAbility.Get()));
 

@@ -72,6 +72,18 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "CS|AbilityPickup")
 	void SetAbilityToGrant(UCS_CubeAbilityDataAsset* InAbility);
 
+	/**
+	 * 从当前位置竖直落到下方地面，落地后再开始悬浮
+	 *
+	 * 只给“死在空中”的掉落用。关卡里摆好的拾取物不要调：
+	 * 那些已经在目标高度上，再落一次会陷进地板。
+	 * 离地不够远（站在地上死）时什么都不做，保持原来的生成高度。
+	 *
+	 * @param RestHeightAboveGround 落地后盒子中心高出地面多少（cm），和敌人的 DeathPickupHeightOffset 用同一个值
+	 */
+	UFUNCTION(BlueprintCallable, Category = "CS|AbilityPickup")
+	void StartDropToGround(float RestHeightAboveGround);
+
 protected:
 	virtual void BeginPlay() override;
 	virtual void Tick(float DeltaSeconds) override;
@@ -153,11 +165,32 @@ protected:
 		meta = (EditCondition = "bFloatMesh", ClampMin = "0.0"))
 	float FloatSpeed = 2.f;
 
+	/** 空中掉落的下落速度（cm/秒）。只在 StartDropToGround 真正开始落的时候用 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|AbilityPickup|Visual",
+		meta = (ClampMin = "0.0", Units = "cm/s"))
+	float DropSpeed = 900.f;
+
+	/**
+	 * 离地小于这个值就不播下落（cm）
+	 *
+	 * 地上死亡的生成点本来就在脚底上方几十厘米，再掉一次只是抖一下。
+	 * 天雷升空大约 350cm，会超过这个值，方块才会往下掉。
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|AbilityPickup|Visual",
+		meta = (ClampMin = "0.0", Units = "cm"))
+	float DropMinHeight = 80.f;
+
 	/** 在视口里画出拾取区，对位置用（有网格体做视觉时默认关掉，免得画面很乱） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "CS|AbilityPickup|Debug")
 	bool bShowDebugShape = false;
 
 private:
+	/** 本帧继续往下落；碰到目标高度就结束 */
+	void AdvanceDropToGround(float DeltaSeconds);
+
+	/** 落到位：关掉下落。悬浮仍按网格相对位置做，不用重算基准 */
+	void FinishDropToGround();
+
 	/**
 	 * 是否已经发过能力
 	 *
@@ -171,4 +204,10 @@ private:
 
 	/** 浮动用的累计时间（自己累加而不是读世界时间，暂停/切关都能干净重置） */
 	float FloatElapsedTime = 0.f;
+
+	/** 正在从空中落到 DropTargetZ。落地前不做网格浮动，避免边掉边晃 */
+	bool bDroppingToGround = false;
+
+	/** 落地后 Actor 原点的世界 Z（地面撞击点 + 离地高度） */
+	float DropTargetZ = 0.f;
 };

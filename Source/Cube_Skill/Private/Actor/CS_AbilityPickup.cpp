@@ -8,6 +8,7 @@
 #include "Components/BoxComponent.h"
 #include "Components/CS_AbilityCollectionComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "CollisionQueryParams.h"
 #include "DrawDebugHelpers.h"
 #include "Engine/World.h"
 #include "GameFramework/Pawn.h"
@@ -90,6 +91,11 @@ void ACS_AbilityPickup::Tick(float DeltaSeconds)
 {
 	Super::Tick(DeltaSeconds);
 
+	if (bDroppingToGround)
+	{
+		AdvanceDropToGround(DeltaSeconds);
+	}
+
 	if (!PickupMesh)
 	{
 		return;
@@ -101,8 +107,8 @@ void ACS_AbilityPickup::Tick(float DeltaSeconds)
 		PickupMesh->AddLocalRotation(FRotator(0.f, RotationSpeed * DeltaSeconds, 0.f));
 	}
 
-	// 上下浮动：在基准位置上做正弦偏移
-	if (bFloatMesh && FloatAmplitude > 0.f && FloatSpeed > 0.f)
+	// 下落途中不浮动：正弦偏移和落体叠在一起，方块会看起来一顿一顿的
+	if (!bDroppingToGround && bFloatMesh && FloatAmplitude > 0.f && FloatSpeed > 0.f)
 	{
 		FloatElapsedTime += DeltaSeconds;
 
@@ -222,6 +228,112 @@ UCS_CubeAbilityDataAsset* ACS_AbilityPickup::ResolveAbility(UObject* GrantTarget
 	return nullptr;
 }
 
+
+void ACS_AbilityPickup::StartDropToGround(float RestHeightAboveGround)
+{
+	UWorld* World = GetWorld();
+	if (!World || bPickedUp || bDroppingToGround)
+	{
+		return;
+	}
+
+	// 往下找第一块真正的地面。Pawn 的胶囊会挡住 WorldStatic 通道，
+	// 跳过它们，否则方块会落在敌人尸体或玩家头顶上。
+	const FVector Start = GetActorLocation();
+	const FVector End = Start - FVector(0.f, 0.f, 8000.f);
+	FCollisionQueryParams Params(SCENE_QUERY_STAT(CS_PickupDrop), false, this);
+	if (AActor* OwnerActor = GetOwner())
+	{
+		Params.AddIgnoredActor(OwnerActor);
+	}
+
+	TArray<FHitResult> Hits;
+	if (!World->LineTraceMultiByChannel(Hits, Start, End, ECC_WorldStatic, Params))
+	{
+		UE_LOG(LogTemp, Warning,
+			TEXT("[能力拾取] %s 下方 80m 内没有地面，空中掉落保持在原地。"),
+			*GetName());
+		return;
+	}
+
+	const FHitResult* GroundHit = nullptr;
+	for (const FHitResult& Hit : Hits)
+	{
+		if (!Hit.bBlockingHit)
+		{
+			continue;
+		}
+		if (const AActor* HitActor = Hit.GetActor())
+		{
+			if (HitActor->IsA<APawn>())
+			{
+				continue;
+			}
+		}
+		GroundHit = &Hit;
+		break;
+	}
+
+	if (!GroundHit)
+	{
+		return;
+	}
+
+	const float RestZ = GroundHit->ImpactPoint.Z + FMath::Max(0.f, RestHeightAboveGround);
+	// 已经贴着目标高度（地上死亡）就不要再掉，避免生成点被拉进地板。
+	if (Start.Z - RestZ <= FMath::Max(0.f, DropMinHeight))
+	{
+		return;
+	}
+
+	DropTargetZ = RestZ;
+	// 速度配成 0 时直接放到地上，避免 Tick 里一步都走不了、悬浮也永远不回来
+	if (DropSpeed <= 0.f)
+	{
+		const FVector Current = GetActorLocation();
+		SetActorLocation(FVector(Current.X, Current.Y, DropTargetZ));
+		FinishDropToGround();
+		return;
+	}
+
+	bDroppingToGround = true;
+	// 下落期间必须 Tick；关卡里只转不掉的盒子本来就会开着
+	SetActorTickEnabled(true);
+}
+
+void ACS_AbilityPickup::AdvanceDropToGround(float DeltaSeconds)
+{
+	const FVector Current = GetActorLocation();
+	const float Step = FMath::Max(0.f, DropSpeed) * DeltaSeconds;
+	const float NewZ = FMath::Max(DropTargetZ, Current.Z - Step);
+	// 不扫掠：拾取盒是 QueryOnly，扫掠撞不到地板，反而会把玩家顶开的路径搅进来。
+	// 目标高度已经由落地那条射线定好了。
+	SetActorLocation(FVector(Current.X, Current.Y, NewZ));
+
+	if (NewZ <= DropTargetZ + 1.f)
+	{
+		FinishDropToGround();
+	}
+}
+
+void ACS_AbilityPickup::FinishDropToGround()
+{
+	bDroppingToGround = false;
+	const FVector Current = GetActorLocation();
+	SetActorLocation(FVector(Current.X, Current.Y, DropTargetZ));
+
+	// 落地后再从 0 开始正弦，避免半空攒的相位让方块猛地一跳
+	FloatElapsedTime = 0.f;
+	if (PickupMesh)
+	{
+		PickupMesh->SetRelativeLocation(MeshBaseRelativeLocation);
+	}
+
+	if (!(bRotateMesh || bFloatMesh || bShowDebugShape))
+	{
+		SetActorTickEnabled(false);
+	}
+}
 
 void ACS_AbilityPickup::SetAbilityToGrant(UCS_CubeAbilityDataAsset* InAbility)
 {
